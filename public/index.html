@@ -32,6 +32,10 @@ button{font:inherit;color:inherit}
 .phr button{flex:0 0 auto;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:7px 11px;font-size:13px;cursor:pointer}
 .phr button[aria-pressed=true]{border-color:var(--ice);background:#17284a;color:#fff}
 .phr small{display:block;color:var(--amber);font-size:11px;letter-spacing:1px;min-height:13px}
+.drillbar[hidden]{display:none}
+.drillbar{margin:6px 0;padding:8px 10px;border:1px solid var(--amber);border-radius:10px;font-size:14px;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:rgba(255,180,84,.08)}
+.pl{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}.pl b{display:block}.pl span{color:var(--mut);font-size:13px}
+.mast{font-size:10px;letter-spacing:1px;color:#8fa0c4;min-height:12px;display:block}.mast.ok{color:#7ee2a0}
 .sheet{position:fixed;inset:0;z-index:60;background:#0b1326;overflow:auto;padding:14px;-webkit-overflow-scrolling:touch}
 .sheet[hidden]{display:none}
 .sheet .wrap{max-width:760px;margin:0 auto}
@@ -52,8 +56,9 @@ button{font:inherit;color:inherit}
   </div>
   <span class="chip" id="micChip">Mic off</span>
 </div>
-<div class="songrow"><select id="songSel" aria-label="Choose a song"></select><button class="btn small" id="progBtn">Progress</button><button class="btn small" id="delSong" hidden>Delete</button></div>
+<div class="songrow"><select id="songSel" aria-label="Choose a song"></select><button class="btn small" id="planBtn">Practice plan</button><button class="btn small" id="progBtn">Progress</button><button class="btn small" id="delSong" hidden>Delete</button></div>
 <div class="phr" id="phr" role="group" aria-label="Choose a section"></div>
+<div class="drillbar" id="drillBar" hidden></div>
 
 <style>
 .stage{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--line);background:#0c1428}
@@ -79,6 +84,15 @@ body.lesson{overflow:hidden}
 .card li{margin:4px 0}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 </style>
+<div class="sheet" id="plan" hidden><div class="wrap">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2>Practice plan</h2><button class="btn small" id="planClose">Close</button></div>
+  <p style="color:var(--mut);font-size:13px;margin:0">About ten minutes. One run of each, then move on: mixing sections up beats grinding one over and over.</p>
+  <div id="planList"></div>
+  <div class="row" style="margin-top:12px"><button class="btn go" id="planGo">Start the plan</button></div>
+  <h3 style="margin:18px 0 4px;font-size:15px">Your ladder for this song</h3>
+  <p style="color:var(--mut);font-size:13px;margin:0 0 6px">Three clean runs in a row (90%+ first time) climbs a rung. Play-along rungs need at least 85% of the song's tempo.</p>
+  <div id="planLadder"></div>
+</div></div>
 <div class="sheet" id="prog" hidden><div class="wrap">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2>Your progress</h2><button class="btn small" id="progClose">Close</button></div>
   <p style="color:var(--mut);font-size:13px;margin:0">Saved on this device only. Nothing is uploaded.</p>
@@ -493,8 +507,8 @@ function midiToSong(pm,level,fileName,assign){
   if(info.dropped)warnings.push(info.dropped+' very short ornament note'+(info.dropped>1?'s were':' was')+' skipped.');
   return {def,info:{bars:nb,rightNotes:count(rb),leftNotes:count(lb),origBpm:Math.round(orig),bpm,split:info.split,folded:info.folded,truncated:info.truncated,dropped:info.dropped,pickup,bpb},warnings};
 }
-const phraseNotes=(pi,hands)=>cur.ALL.filter(n=>{const s=cur.sections[pi];return n.bar>=s.a&&n.bar<=s.b&&(hands==='B'||n.hand===hands);});
-function phraseHandTips(pi){const p=cur.sections[pi];return {R:'Right hand: '+barNames(cur.R,p.a,p.b),L:'Left hand'+(cur.lhLabel?' ('+cur.lhLabel+')':'')+': '+barNames(cur.L,p.a,p.b)};}
+const phraseNotes=(pi,hands,rg)=>cur.ALL.filter(n=>{const s=rg||cur.sections[pi];return n.bar>=s.a&&n.bar<=s.b&&(hands==='B'||n.hand===hands);});
+function phraseHandTips(pi,rg){const p=rg||cur.sections[pi];return {R:'Right hand: '+barNames(cur.R,p.a,p.b),L:'Left hand'+(cur.lhLabel?' ('+cur.lhLabel+')':'')+': '+barNames(cur.L,p.a,p.b)};}
 function rangeFor(hands){
   const ns=cur.ALL.filter(n=>hands==='B'||n.hand===hands);if(!ns.length)return [60,76];
   let lo=Math.min(...ns.map(n=>n.midi)),hi=Math.max(...ns.map(n=>n.midi));
@@ -898,7 +912,7 @@ const usePoly=()=>S.hands==='B';
 function setRange(){const r=rangeFor(S.hands);LO=r[0];HI=r[1];KBASE=12*Math.round(((LO+HI)/2-8)/12);whites=[];for(let m=LO;m<=HI;m++)if(!isBlack(m))whites.push(m);resize();}
 function prep(){
   setRange();
-  eng.prepare(S.mode,phraseNotes(S.phrase,S.hands),S.bpm);
+  eng.prepare(S.mode,phraseNotes(S.phrase,S.hands,S.drill),S.bpm);
   eng.flex=S.micOK;eng.lat=usePoly()?0.2:0.07;eng.bpb=song().bpb;poly.lo=Math.max(36,LO-2);poly.hi=Math.min(88,HI+2);
   updateNext();
 }
@@ -1029,7 +1043,7 @@ function dueList(){
   const p=eng.recs.filter(r=>r.status==='pending');if(!p.length)return [];const s=p[0].n.start;return p.filter(r=>r.n.start<=s+0.001);
 }
 function updateNext(){
-  const el=$('#next'),tips=phraseHandTips(S.phrase),sec=song().sections[S.phrase];
+  const el=$('#next'),tips=phraseHandTips(S.phrase,S.drill),sec=song().sections[S.phrase];
   const tipLines=[];if(S.hands!=='L'&&song().hasR)tipLines.push(tips.R);if(S.hands!=='R'&&song().hasL)tipLines.push(tips.L);
   $('#tip').innerHTML=(sec.tip||'').replace(/</g,'&lt;')+'<br>'+tipLines.join('<br>')+(S.hands==='B'&&CW<520?'<br><b style="color:var(--amber)">Tip: turn your phone sideways so the keys are bigger.</b>':'');
   if(eng.state==='demo'){el.innerHTML='Listen and watch the keys light up…';return;}
@@ -1044,6 +1058,7 @@ function updateNext(){
 /* ---------- summary ---------- */
 function bestKey(){return 'ibm.best.'+song().id+'.'+S.phrase+'.'+S.mode+'.'+S.hands;}
 function showSummary(sm){
+  if(S.drill)return showDrillSummary(sm);
   let prev=0;try{prev=+localStorage.getItem(bestKey())||0;if(sm.stars>prev)localStorage.setItem(bestKey(),String(sm.stars));}catch(e){}
   const m=$('#sum');m.hidden=false;
   const prevRun=recordRun(sm);
@@ -1054,8 +1069,9 @@ function showSummary(sm){
   const next=S.phrase<song().sections.length-1;
   m.innerHTML='<div class="card"><h2>'+(sm.stars>=3?'Lovely playing':sm.stars===2?'Getting there':sm.stars===1?'Good start':'Keep at it')+'</h2><div class="stars">'+'★'.repeat(sm.stars)+'<span style="color:#34415f">'+'★'.repeat(3-sm.stars)+'</span></div>'+
    '<div style="color:var(--mut);font-size:13px">Score '+sm.score.toLocaleString('en-GB')+' · best streak '+sm.bestCombo+'</div>'+deltaLine+(autoLine?'<div class="delta" style="color:#bfe3ff">⏱ '+autoLine+'</div>':'')+'<ul>'+sm.lines.map(l=>'<li>'+l.replace(/</g,'&lt;')+'</li>').join('')+'</ul>'+(slips?'<div style="font-weight:700;font-size:13px;margin-top:4px">Wrong notes</div><ul>'+slips+'</ul>':'')+
-   '<div class="row"><button class="btn go" id="sAgain">Try again</button>'+(next&&sm.stars>=1?'<button class="btn" id="sNext">Next section</button>':'')+'<button class="btn" id="sClose">Close</button></div></div>';
+   '<div class="row"><button class="btn go" id="sAgain">Try again</button>'+(slipBarsNow().length?'<button class="btn" id="sFix">Fix my slips</button>':'')+planNextBtn()+(next&&sm.stars>=1?'<button class="btn" id="sNext">Next section</button>':'')+'<button class="btn" id="sClose">Close</button></div></div>';
   $('#sAgain').onclick=()=>{m.hidden=true;prep();startRun();};
+  wirePlanNext(m);const sf=$('#sFix');if(sf)sf.onclick=()=>{const d=slipDrill(hist.filter(x=>x.s===song().id&&x.p===S.phrase).slice(-3));if(d){m.hidden=true;startDrill(d,true);}};
   const sn=$('#sNext');if(sn)sn.onclick=()=>{m.hidden=true;exitLesson();choosePhrase(S.phrase+1);};
   $('#sClose').onclick=()=>{m.hidden=true;prep();setRunUI(false);exitLesson();};
   setRunUI(false);buildChips();
@@ -1122,8 +1138,10 @@ function songById(id){return allDefs().find(d=>d.id===id);}
 function secLabel(id,p){const d=songById(id);const sec=d&&(d.sections||[])[p];return sec?sec.label:'Section '+(p+1);}
 const modeName=m=>m==='learn'?'Learn':'Play along';
 const handName=h=>h==='R'?'Right':h==='L'?'Left':'Both';
+function slipBarsNow(){return [...new Set(eng.recs.filter(r=>r.status==='missed'||r.wrongs.length).map(r=>r.n.bar))].slice(0,12);}
 function recordRun(sm){
-  const e={t:Date.now(),s:song().id,p:S.phrase,h:S.hands,m:S.mode,bpm:S.bpm,st:sm.stars,sc:sm.score,ac:Math.round(sm.accuracy*100),ov:Math.round(sm.overall*100),c:sm.bestCombo,w:wrongList().slice(0,14).map(x=>[x.exp,x.got]),ms:eng.recs.filter(r=>r.status==='missed').map(r=>r.n.midi).slice(0,14)};
+  if(S.drill)return null;
+  const e={sb:slipBarsNow(),t:Date.now(),s:song().id,p:S.phrase,h:S.hands,m:S.mode,bpm:S.bpm,st:sm.stars,sc:sm.score,ac:Math.round(sm.accuracy*100),ov:Math.round(sm.overall*100),c:sm.bestCombo,w:wrongList().slice(0,14).map(x=>[x.exp,x.got]),ms:eng.recs.filter(r=>r.status==='missed').map(r=>r.n.midi).slice(0,14)};
   const prev=[...hist].reverse().find(x=>x.s===e.s&&x.p===e.p&&x.h===e.h&&x.m===e.m);
   hist.push(e);saveHist();return prev;
 }
@@ -1132,6 +1150,76 @@ function streakDays(){
   if(!days.has(dayKey(d)))d.setDate(d.getDate()-1);
   while(days.has(dayKey(d))){n++;d.setDate(d.getDate()-1);}return n;
 }
+
+/* ---------- teaching: mastery, slip drill, practice plan ---------- */
+S.drill=null;S.plan=null;
+const CLEAN=90,DAY=864e5;
+const isClean=h=>h.ac>=CLEAN&&(h.m==='learn'||h.bpm>=0.85*song().bpm);
+function streak(sid,p,h,m){const a=hist.filter(x=>x.s===sid&&x.p===p&&x.h===h&&x.m===m);let n=0;for(let i=a.length-1;i>=0&&isClean(a[i]);i--)n++;return n;}
+function ladder(sg){return (sg.hasR&&sg.hasL)?[['R','learn'],['L','learn'],['B','learn'],['B','play']]:[[sg.hasR?'R':'L','learn'],[sg.hasR?'R':'L','play']];}
+const rungName=r=>handName(r[0])+' hand'+(r[0]==='B'?'s':'')+' · '+modeName(r[1]);
+function applyCfg(c){
+  stopRun();S.drill=c.drill||null;S.phrase=c.p;S.hands=c.h;S.mode=c.m;lsSet('ibm.hands',c.h);
+  document.querySelectorAll('#handSeg button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.h===c.h)));
+  document.querySelectorAll('#modeSeg button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.m===c.m)));
+  if(S.micOK)$('#micChip').textContent=usePoly()?'Listening (chords, beta)':'Listening';
+  tracker.reset();poly.reset();buildChips();prep();
+}
+function slipDrill(runs){
+  const c={},hh={};
+  for(const r of runs)for(const b of (r.sb||[])){const k=r.p+':'+b;c[k]=(c[k]||0)+1;(hh[k]=hh[k]||{})[r.h]=((hh[k]||{})[r.h]||0)+1;}
+  const top=Object.entries(c).sort((a,b)=>b[1]-a[1])[0];if(!top)return null;
+  const [p,bar]=top[0].split(':').map(Number),sec=song().sections[p];if(!sec)return null;
+  const h=Object.entries(hh[top[0]]).sort((a,b)=>b[1]-a[1])[0][0];
+  let a=Math.max(sec.a,bar-1),b=bar;if(a===b)b=Math.min(sec.b,bar+1);
+  return {p,a,b,h,count:top[1],clean:0};
+}
+const fmtBars=(a,b)=>a===b?(a===0?'the lead-in':'bar '+a):(a===0?'the lead-in to bar '+b:'bars '+a+'–'+b);
+function startDrill(d,go){applyCfg({p:d.p,h:d.h,m:'learn',drill:d});if(go)startRun();}
+function drillBarUI(){
+  const el=$('#drillBar');if(!el)return;
+  if(!S.drill){el.hidden=true;return;}
+  const d=S.drill;el.hidden=false;
+  el.innerHTML='<span><b>Slip drill</b> · '+fmtBars(d.a,d.b)+' · '+d.clean+'/3 clean in a row</span><button class="btn small" id="drillOff">Back to full section</button>';
+  $('#drillOff').onclick=()=>{stopRun();S.drill=null;buildChips();prep();};
+}
+function showDrillSummary(sm){
+  const d=S.drill,clean=sm.accuracy*100>=CLEAN;d.clean=clean?d.clean+1:0;
+  const done=d.clean>=3,m=$('#sum');m.hidden=false;
+  const slips=eng.recs.filter(r=>r.wrongs.length).slice(0,4).map(r=>'<li>'+IBM.where(r.n)+': needed '+nm(r.n.midi,true)+', played '+r.wrongs.map(w=>nm(w,true)).join(' then ')+'</li>').join('');
+  m.innerHTML='<div class="card"><h2>'+(done?'Slip fixed ✔':clean?'Clean run':'Not quite yet')+'</h2><div class="stars" style="font-size:26px">'+'●'.repeat(Math.min(3,d.clean))+'<span style="color:#34415f">'+'●'.repeat(3-Math.min(3,d.clean))+'</span></div>'+
+   '<div class="delta">'+(done?'Three clean runs in a row. Now play the whole section to lock it in.':clean?'That was clean. '+(3-d.clean)+' more in a row.':'It resets to 0 after a slip, which is what makes it stick. Slow right down just before the tricky spot, then play on.')+'</div>'+(slips?'<div style="font-weight:700;font-size:13px;margin-top:4px">Wrong notes</div><ul>'+slips+'</ul>':'')+
+   '<div class="row">'+(done?'<button class="btn go" id="dFull">Play the full section</button>':'<button class="btn go" id="sAgain">Again</button>')+planNextBtn()+'<button class="btn" id="sClose">Close</button></div></div>';
+  const ag=$('#sAgain');if(ag)ag.onclick=()=>{m.hidden=true;prep();startRun();};
+  const fu=$('#dFull');if(fu)fu.onclick=()=>{m.hidden=true;exitLesson();applyCfg({p:d.p,h:d.h,m:S.mode});};
+  $('#sClose').onclick=()=>{m.hidden=true;prep();setRunUI(false);exitLesson();};
+  wirePlanNext(m);setRunUI(false);buildChips();
+}
+function buildPlan(){
+  const sg=song(),sid=sg.id,L=ladder(sg),mine=hist.filter(h=>h.s===sid),items=[],now0=Date.now();
+  const info=sg.sections.map((sec,p)=>{let top=-1;L.forEach((r,k)=>{if(streak(sid,p,r[0],r[1])>=3)top=k;});const runs=mine.filter(h=>h.p===p);return {p,top,last:runs.length?runs[runs.length-1].t:0,n:runs.length};});
+  const lab=p=>sg.sections[p].label;
+  const rev=info.filter(x=>x.top>=0&&now0-x.last>=2*DAY).sort((a,b)=>a.last-b.last)[0];
+  if(rev){const r=L[rev.top];items.push({kind:'Review',p:rev.p,h:r[0],m:r[1],title:lab(rev.p)+' · '+rungName(r),why:'Last played '+Math.max(2,Math.round((now0-rev.last)/DAY))+' days ago. A short review after a gap is what makes it stay.'});}
+  const d=slipDrill(mine.filter(h=>now0-h.t<7*DAY).slice(-8));
+  if(d&&d.count>=2){items.push({kind:'Fix a slip',p:d.p,h:d.h,m:'learn',drill:d,title:lab(d.p)+' · '+fmtBars(d.a,d.b),why:'You have slipped here in '+d.count+' recent runs. Three clean in a row, then move on.'});}
+  const open=info.filter(x=>x.top<L.length-1),nw=open.find(x=>!rev||x.p!==rev.p)||open[0];
+  if(nw){const r=L[nw.top+1];items.push({kind:nw.n?'Keep building':'New',p:nw.p,h:r[0],m:r[1],title:lab(nw.p)+' · '+rungName(r),why:nw.top<0?'Start with the simplest rung and work up.':'Your next rung on the ladder.'});}
+  if(!items.length){const r=L[L.length-1];items.push({kind:'Perform',p:0,h:r[0],m:r[1],title:lab(0)+' · '+rungName(r),why:'Everything is secure. Play it through, nudging the tempo up if it feels easy.'});}
+  return items;
+}
+function applyItem(it){applyCfg({p:it.p,h:it.h,m:it.m,drill:it.drill?{...it.drill,clean:0}:null});}
+function planNextBtn(){if(!S.plan)return '';const n=S.plan.items[S.plan.i+1];return n?'<button class="btn" id="sPlan">Next: '+n.kind+'</button>':'<button class="btn" id="sPlan">Plan done ✔</button>';}
+function wirePlanNext(m){const b=$('#sPlan');if(!b)return;b.onclick=()=>{m.hidden=true;exitLesson();const P=S.plan;if(P&&P.items[P.i+1]){P.i++;applyItem(P.items[P.i]);startRun();}else{S.plan=null;prep();setRunUI(false);}};}
+function renderPlan(){
+  const items=buildPlan();S.planDraft=items;
+  $('#planList').innerHTML=items.map((it,i)=>'<div class="pl"><span>'+(i+1)+'. '+it.kind+'</span><b>'+it.title.replace(/</g,'&lt;')+'</b><span>'+it.why+'</span></div>').join('');
+  const sg=song(),L=ladder(sg),mine=hist.filter(h=>h.s===sg.id);
+  $('#planLadder').innerHTML='<table><tr><th>Section</th>'+L.map(r=>'<th>'+rungName(r).replace(' · ','<br>')+'</th>').join('')+'</tr>'+sg.sections.map((sec,p)=>'<tr><td>'+sec.label.replace(/</g,'&lt;')+'</td>'+L.map(r=>{const k=Math.min(3,streak(sg.id,p,r[0],r[1]));return '<td style="color:'+(k>=3?'#7ee2a0':'#8fa0c4')+'">'+(k>=3?'✔':'●'.repeat(k)+'○'.repeat(3-k))+'</td>';}).join('')+'</tr>').join('')+'</table>';
+}
+$('#planBtn').onclick=()=>{renderPlan();$('#plan').hidden=false;};
+$('#planClose').onclick=()=>{$('#plan').hidden=true;};
+$('#planGo').onclick=()=>{$('#plan').hidden=true;S.plan={items:S.planDraft,i:0};applyItem(S.plan.items[0]);startRun();};
 function trendText(arr){
   if(arr.length<4)return 'Play this section a few more times and your trend will appear here.';
   const k=Math.max(2,Math.floor(arr.length/3)),a=arr.slice(0,k).reduce((x,y)=>x+y.ac,0)/k,b=arr.slice(-k).reduce((x,y)=>x+y.ac,0)/k,d=Math.round(b-a);
@@ -1169,7 +1257,7 @@ $('#progClose').onclick=()=>{$('#prog').hidden=true;};
 $('#progSec').onchange=renderProgress;
 $('#progClear').onclick=()=>{if(confirm('Delete all your practice history on this device? This cannot be undone.')){hist=[];saveHist();renderProgress();}};
 $('#progCopy').onclick=()=>{const t=hist.map(h=>{const d=songById(h.s);return fmtDate(h.t)+' | '+(d?d.title:h.s)+' | '+secLabel(h.s,h.p)+' | '+modeName(h.m)+', '+handName(h.h)+', '+h.bpm+' bpm | '+h.st+' stars, '+h.ac+'% accurate, '+h.sc+' pts';}).join('\n');try{navigator.clipboard.writeText(t||'No history yet.');$('#progCopy').textContent='Copied';setTimeout(()=>$('#progCopy').textContent='Copy as text',1500);}catch(e){}};
-addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#prog').hidden)$('#prog').hidden=true;});
+addEventListener('keydown',e=>{if(e.key==='Escape'){if(!$('#prog').hidden)$('#prog').hidden=true;if(!$('#plan').hidden)$('#plan').hidden=true;}});
 
 /* ---------- run control ---------- */
 let demoVoices=[];
@@ -1218,17 +1306,18 @@ function stopRun(){
 function toggleRun(){if(eng.running)stopRun();else startRun();}
 function hear(){
   const a=ctxAudio();tracker.muted=true;poly.muted=true;prep();
-  eng.prepare('demo',phraseNotes(S.phrase,S.hands),S.bpm);
+  eng.prepare('demo',phraseNotes(S.phrase,S.hands,S.drill),S.bpm);
   const t=now()+0.2+outLat();eng.start(t);const spb=60/S.bpm,t0=a.currentTime+0.2,first=eng.startBeat;
   demoVoices=[];for(const r of eng.recs){const n=r.n,v=voice(n.midi,t0+(n.start-first)*spb);v.release(t0+(n.end-first)*spb-0.04);demoVoices.push(v);}
   setRunUI(true);updateNext();
 }
-function choosePhrase(i){stopRun();S.phrase=i;buildChips();prep();}
+function choosePhrase(i){stopRun();S.drill=null;S.phrase=i;buildChips();prep();}
 function bestStars(i){let b=0;for(const m of ['learn','play'])for(const h of ['R','L','B'])b=Math.max(b,+lsGet('ibm.best.'+song().id+'.'+i+'.'+m+'.'+h)||0);return b;}
 function buildChips(){
   const host=$('#phr');host.innerHTML='';
+  drillBarUI();
   song().sections.forEach((p,i)=>{const best=bestStars(i);
-    const b=document.createElement('button');b.setAttribute('aria-pressed',String(i===S.phrase));b.innerHTML='<small>'+'★'.repeat(best)+'</small>'+p.label;b.onclick=()=>choosePhrase(i);host.appendChild(b);});
+    const b=document.createElement('button');b.setAttribute('aria-pressed',String(i===S.phrase));const k=Math.min(3,streak(song().id,i,S.hands,S.mode));b.innerHTML='<small>'+'★'.repeat(best)+'</small><span class="mast'+(k>=3?' ok':'')+'" title="Clean runs in a row at these settings">'+(k>=3?'✔ secure':'●'.repeat(k)+'○'.repeat(3-k))+'</span>'+p.label;b.onclick=()=>choosePhrase(i);host.appendChild(b);});
 }
 $('#goBtn').onclick=toggleRun;
 function closeLesson(){if(eng.running)stopRun();$('#sum').hidden=true;prep();setRunUI(false);exitLesson();}
@@ -1241,8 +1330,8 @@ $('#micBtn').onclick=()=>{S.micOK?disableMic():enableMic();};
 $('#bpm').value=S.bpm;$('#bpmV').textContent=S.bpm+' bpm';
 $('#bpm').addEventListener('input',e=>{S.bpm=+e.target.value;$('#bpmV').textContent=S.bpm+' bpm';eng.bpm=S.bpm;lsSet('ibm.bpm.'+song().id,String(S.bpm));});
 $('#hintsChk').addEventListener('change',e=>{S.hints=e.target.checked;updateNext();});
-document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{S.mode=b.dataset.m;document.querySelectorAll('#modeSeg button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));prep();});
-function setHands(h){S.hands=h;lsSet('ibm.hands',h);document.querySelectorAll('#handSeg button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.h===h)));if(S.micOK)$('#micChip').textContent=usePoly()?'Listening (chords, beta)':'Listening';tracker.reset();poly.reset();prep();}
+document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{S.drill=null;S.mode=b.dataset.m;document.querySelectorAll('#modeSeg button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));prep();});
+function setHands(h){S.drill=null;S.hands=h;lsSet('ibm.hands',h);document.querySelectorAll('#handSeg button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.h===h)));if(S.micOK)$('#micChip').textContent=usePoly()?'Listening (chords, beta)':'Listening';tracker.reset();poly.reset();prep();}
 document.querySelectorAll('#handSeg button').forEach(b=>b.onclick=()=>setHands(b.dataset.h));
 
 /* ---------- geometry + drawing ---------- */
@@ -1375,7 +1464,7 @@ function fillSelect(sel){
   if(sel)el.value=sel;
 }
 function pickSong(id){
-  stopRun();
+  stopRun();S.drill=null;S.plan=null;
   const def=allDefs().find(d=>d.id===id)||IBM.SONGS[0];
   const sg=IBM.setSong(def);
   $('#songTitle').textContent=sg.title;$('#songSub').textContent=(sg.sub?sg.sub+' · ':'')+(sg.hasR&&sg.hasL?'right hand, left hand or both':sg.hasR?'right hand':'left hand');
