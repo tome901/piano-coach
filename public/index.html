@@ -122,6 +122,8 @@ details input[type=range]{flex:1;accent-color:var(--ice)}
   <p>Without a microphone you can tap the on-screen keys, use a computer keyboard (A S D F G H J K L ; = white keys from middle C, W E T Y U O P = black keys) or connect a USB/Bluetooth MIDI piano.</p>
   <label>Mic sensitivity <input type="range" id="sens" min="1" max="10" value="5"></label>
   <label><input type="checkbox" id="hintsChk" checked> Show a plain-English hint for where each key is</label>
+  <p style="margin-top:14px"><b>Listening log</b> <button id="dlogCopy" class="btn" style="padding:4px 10px;font-size:12px">Copy</button><br><span style="color:var(--mut)">What the microphone heard against what the app expected. Handy if a note is not recognised.</span></p>
+  <pre id="dlog" style="white-space:pre-wrap;font-size:11px;background:rgba(255,255,255,.04);border-radius:8px;padding:8px;min-height:2em;overflow:auto;max-height:180px;margin:0 0 10px"></pre>
   <p id="songNote" style="color:var(--mut)"></p>
   <p style="color:var(--mut)">Listening: one hand at a time is tracked note by note, including how long you hold each note. Both hands together uses chord listening (beta): it checks which notes you struck and when, but cannot judge how long you hold them. The bass line was read from a single online score, so compare it with your own copy.</p>
 </details>
@@ -778,6 +780,7 @@ const $=s=>document.querySelector(s);
 const cv=$('#cv'),ctx=cv.getContext('2d');
 const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const now=()=>performance.now()/1000;
+const outLat=()=>{try{return ac?Math.min(0.4,(ac.outputLatency||0)+(ac.baseLatency||0)):0;}catch(e){return 0;}};
 
 /* ---------- state ---------- */
 const S={mode:'learn',phrase:0,bpm:54,hands:'R',input:'tap',hints:true,micOK:false};
@@ -805,11 +808,14 @@ function voice(m,when){
 function click(when,hi){const a=ctxAudio(),o=a.createOscillator(),g=a.createGain();o.type='square';o.frequency.value=hi?1800:1300;o.connect(g);g.connect(a.destination);g.gain.setValueAtTime(0.0001,when);g.gain.exponentialRampToValueAtTime(0.12,when+0.004);g.gain.exponentialRampToValueAtTime(0.0001,when+0.05);o.start(when);o.stop(when+0.06);}
 
 /* ---------- engine ---------- */
+/* short listening log, to help work out what the microphone is hearing (Settings > Listening log) */
+const dlog=[];
+function logEv(txt){dlog.push(txt);if(dlog.length>80)dlog.shift();const el=document.getElementById('dlog');if(el)el.textContent=dlog.slice(-16).join('\n');}
 const eng=new Engine({
   cue:(t,k)=>showCue(t,k),
   hit:(r,rating)=>{const x=keyX(r.n.midi);fx.push({k:'ring',x,t0:now(),c:rating==='perfect'?'#ffe27a':'#7cc4ff'});if(rating!=='press')fx.push({k:'txt',x,t0:now(),s:rating==='perfect'?'PERFECT':rating==='good'?'GOOD':rating.toUpperCase(),c:rating==='perfect'?'#ffe27a':rating==='good'?'#7cc4ff':'#ffb454'});},
   wrong:m=>{fx.push({k:'txt',x:keyX(m),t0:now(),s:'✕',c:'#ff6b6b'});},
-  miss:r=>{fx.push({k:'txt',x:keyX(r.n.midi),t0:now(),s:'MISS',c:'#ff6b6b'});},
+  miss:r=>{logEv('missed '+nm(r.n.midi,true)+' (not heard)');fx.push({k:'txt',x:keyX(r.n.midi),t0:now(),s:'MISS',c:'#ff6b6b'});},
   finish:sm=>showSummary(sm)
 });
 const usePoly=()=>S.hands==='B';
@@ -825,6 +831,7 @@ function prep(){
 const taps=new Map(),tuneVotes=[];
 function inputOn(m,t,src){
   const res=eng.running?eng.noteOn(m,t):'ignored';
+  if(src==='mic'||src==='poly')logEv(src+' heard '+nm(m,true)+' → '+res+'   [expecting '+(eng.running?eng.expected().map(x=>nm(x,true)).join(' '):'-')+']');
   pressed.set(m,res==='hit'?'ok':res==='wrong'?'bad':'free');
   if(src==='poly')setTimeout(()=>{if(pressed.get(m)!=null)pressed.delete(m);},420);
   if(src==='tap'||src==='kbd'||src==='midi'){if(eng.state!=='demo'&&S.input!=='mic'){const v=voice(m,ctxAudio().currentTime);taps.set(m,v);}}
@@ -963,7 +970,7 @@ document.addEventListener('visibilitychange',updateWake);
 function startRun(){
   ctxAudio();$('#sum').hidden=true;prep();history.length=0;$('#hist').innerHTML='';
   tracker.reset();poly.reset();
-  const t=now()+0.05;eng.start(t);
+  const t=now()+0.05+outLat();eng.start(t);
   if(eng.state==='countin'){const a=ctxAudio(),spb=60/S.bpm,at=a.currentTime+0.05;for(let i=0;i<eng.countIn;i++)click(at+i*spb,i===0);}
   setRunUI(true);updateNext();
 }
@@ -976,7 +983,7 @@ function toggleRun(){if(eng.running)stopRun();else startRun();}
 function hear(){
   const a=ctxAudio();tracker.muted=true;poly.muted=true;prep();
   eng.prepare('demo',phraseNotes(S.phrase,S.hands),S.bpm);
-  const t=now()+0.2;eng.start(t);const spb=60/S.bpm,t0=a.currentTime+0.2,first=eng.startBeat;
+  const t=now()+0.2+outLat();eng.start(t);const spb=60/S.bpm,t0=a.currentTime+0.2,first=eng.startBeat;
   demoVoices=[];for(const r of eng.recs){const n=r.n,v=voice(n.midi,t0+(n.start-first)*spb);v.release(t0+(n.end-first)*spb-0.04);demoVoices.push(v);}
   setRunUI(true);updateNext();
 }
@@ -988,6 +995,7 @@ function buildChips(){
     const b=document.createElement('button');b.setAttribute('aria-pressed',String(i===S.phrase));b.innerHTML='<small>'+'★'.repeat(best)+'</small>'+p.label;b.onclick=()=>choosePhrase(i);host.appendChild(b);});
 }
 $('#goBtn').onclick=toggleRun;
+$('#dlogCopy').onclick=()=>{const t=dlog.join('\n');try{navigator.clipboard.writeText(t);$('#dlogCopy').textContent='Copied';setTimeout(()=>$('#dlogCopy').textContent='Copy',1500);}catch(e){}};
 $('#hearBtn').onclick=hear;
 $('#micBtn').onclick=()=>{S.micOK?disableMic():enableMic();};
 $('#bpm').value=S.bpm;$('#bpmV').textContent=S.bpm+' bpm';
@@ -1012,9 +1020,11 @@ let lastDraw=now();
 const yOf=b=>laneH-(b-eng.pos)*ppb;
 
 function targetsNow(){
+  /* a key lights exactly when its gem's lower edge reaches the line, and lets go when the gem's top edge does */
   const o=new Map();
   for(const r of eng.recs){const n=r.n;if(r.status==='missed')continue;
-    if(eng.pos>=n.start-0.7&&eng.pos<=n.end-0.05&&(r.status==='pending'||r.status==='hit'||eng.mode==='demo'))o.set(n.midi,eng.pos>=n.start-0.05?1:0.45);}
+    if(r._rel===undefined){const rep=eng.recs.some(q=>q!==r&&q.n.midi===n.midi&&q.n.start>=n.end-0.001&&q.n.start<=n.end+0.03);r._rel=rep?n.end-0.06:n.end;}
+    if(eng.pos>=n.start&&eng.pos<r._rel&&(r.status==='pending'||r.status==='hit'||eng.mode==='demo'))o.set(n.midi,1);}
   return o;
 }
 function draw(){
