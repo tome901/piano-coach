@@ -86,6 +86,7 @@ body.lesson{overflow:hidden}
   <label style="display:block;margin:6px 0">Section <select id="progSec" style="margin-left:6px"></select></label>
   <div id="progChart"></div>
   <p id="progTrend" class="delta"></p>
+  <h3 style="margin:16px 0 4px;font-size:15px">Slips to work on</h3><div id="progSlips"></div>
   <h3 style="margin:16px 0 4px;font-size:15px">Sections of this song</h3><div id="progTable"></div>
   <h3 style="margin:16px 0 4px;font-size:15px">Recent practice</h3><div id="progRecent"></div>
   <div class="row" style="margin-top:14px"><button class="btn small" id="progCopy">Copy as text</button><button class="btn small" id="progClear">Clear history</button></div>
@@ -93,6 +94,7 @@ body.lesson{overflow:hidden}
 <div class="stage">
   <canvas id="cv"></canvas>
   <div id="cue" role="status" aria-live="polite"></div>
+  <button id="lessonM" aria-label="Metronome" title="Metronome click">♪</button>
   <button id="lessonX" aria-label="Stop and close the lesson" title="Stop and close">✕</button>
   <div class="modal" id="sum" hidden></div>
 </div>
@@ -109,6 +111,12 @@ body.lesson{overflow:hidden}
 .tempo{grid-column:1/-1;display:flex;align-items:center;gap:10px;color:var(--mut);font-size:13px}
 .tempo input{flex:1;accent-color:var(--ice)}
 .tempo b{color:var(--ink);min-width:70px;text-align:right}
+.opts{grid-column:1/-1;display:flex;gap:18px;flex-wrap:wrap;color:var(--mut);font-size:13px}
+.opts label{display:flex;align-items:center;gap:6px;cursor:pointer}
+#lessonM{display:none;position:absolute;top:8px;right:56px;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:rgba(12,20,40,.82);color:#9fb0d6;font-size:18px;line-height:1;cursor:pointer;z-index:5;align-items:center;justify-content:center}
+.stage.full #lessonM{display:flex}
+#lessonM.on{color:#ffe27a;border-color:#ffe27a}
+
 .wide{grid-column:1/-1}
 </style>
 <div class="ctl">
@@ -116,6 +124,7 @@ body.lesson{overflow:hidden}
   <button class="btn go" id="goBtn">Start</button>
   <div class="seg wide" id="handSeg" aria-label="Which hand"><button data-h="R" aria-pressed="true">Right hand</button><button data-h="L" aria-pressed="false">Left hand</button><button data-h="B" aria-pressed="false">Both hands</button></div>
   <div class="tempo"><span>Tempo</span><input type="range" id="bpm" min="30" max="100" step="2" value="54"><b id="bpmV">54 bpm</b></div>
+  <div class="opts"><label><input type="checkbox" id="metroChk"> Metronome click</label><label><input type="checkbox" id="autoChk" checked> Auto tempo helper</label></div>
   <button class="btn" id="hearBtn">Hear it</button>
   <button class="btn" id="micBtn">Use microphone</button>
 </div>
@@ -728,6 +737,8 @@ class Engine{
     this.t0=t;this.countIn=this.mode==='demo'?0:(this.bpb||4);
     this.state=this.countIn?'countin':'play';this.pos=this.startBeat-this.countIn;
   }
+  /* change tempo mid-run without the gems jumping: keep the current position and carry on at the new speed */
+  setBpm(nb,t){if(this.t0!=null&&(this.state==='play'||this.state==='countin')){const p=this.posAt(t),base=this.startBeat-this.countIn;this.bpm=nb;this.t0=t-(p-base)*60/nb;}else this.bpm=nb;}
   same(a,b){return a===b||(this.flex&&Math.abs(a-b)===12&&Math.min(a,b)<=57);}
   posAt(t){return this.startBeat-this.countIn+(t-this.t0)*this.bpm/60;}
   win(r){return Math.max(0.2,Math.min(0.5,0.45*Math.min(r.n.dur,r.gap)));}
@@ -878,9 +889,9 @@ const dlog=[];
 function logEv(txt){dlog.push(txt);if(dlog.length>80)dlog.shift();const el=document.getElementById('dlog');if(el)el.textContent=dlog.slice(-16).join('\n');}
 const eng=new Engine({
   cue:(t,k)=>showCue(t,k),
-  hit:(r,rating)=>{const x=keyX(r.n.midi);fx.push({k:'ring',x,t0:now(),c:rating==='perfect'?'#ffe27a':'#7cc4ff'});if(rating!=='press')fx.push({k:'txt',x,t0:now(),s:rating==='perfect'?'PERFECT':rating==='good'?'GOOD':rating.toUpperCase(),c:rating==='perfect'?'#ffe27a':rating==='good'?'#7cc4ff':'#ffb454'});},
-  wrong:m=>{fx.push({k:'txt',x:keyX(m),t0:now(),s:'✕',c:'#ff6b6b'});},
-  miss:r=>{logEv('missed '+nm(r.n.midi,true)+' (not heard)');fx.push({k:'txt',x:keyX(r.n.midi),t0:now(),s:'MISS',c:'#ff6b6b'});},
+  hit:(r,rating)=>{liveOutcome(false);const x=keyX(r.n.midi);fx.push({k:'ring',x,t0:now(),c:rating==='perfect'?'#ffe27a':'#7cc4ff'});if(rating!=='press')fx.push({k:'txt',x,t0:now(),s:rating==='perfect'?'PERFECT':rating==='good'?'GOOD':rating.toUpperCase(),c:rating==='perfect'?'#ffe27a':rating==='good'?'#7cc4ff':'#ffb454'});},
+  wrong:m=>{liveOutcome(true);fx.push({k:'txt',x:keyX(m),t0:now(),s:'✕',c:'#ff6b6b'});},
+  miss:r=>{liveOutcome(true);logEv('missed '+nm(r.n.midi,true)+' (not heard)');fx.push({k:'txt',x:keyX(r.n.midi),t0:now(),s:'MISS',c:'#ff6b6b'});},
   finish:sm=>showSummary(sm)
 });
 const usePoly=()=>S.hands==='B';
@@ -1036,11 +1047,13 @@ function showSummary(sm){
   let prev=0;try{prev=+localStorage.getItem(bestKey())||0;if(sm.stars>prev)localStorage.setItem(bestKey(),String(sm.stars));}catch(e){}
   const m=$('#sum');m.hidden=false;
   const prevRun=recordRun(sm);
+  const autoLine=autoAfter();
+  const slips=eng.recs.filter(r=>r.wrongs.length).slice(0,6).map(r=>'<li>'+IBM.where(r.n)+': needed '+nm(r.n.midi,true)+', played '+r.wrongs.map(w=>nm(w,true)).join(' then ')+'</li>').join('');
   let deltaLine='';
-  if(prevRun){const dd=Math.round(sm.accuracy*100)-prevRun.ac;deltaLine='<div class="delta">Last time on this section: '+prevRun.ac+'% ('+'★'.repeat(prevRun.st)+'). Now '+Math.round(sm.accuracy*100)+'%'+(dd>0?' <span class="up">▲ '+dd+'</span>':dd<0?' <span class="down">▼ '+(-dd)+'</span>':' (same)')+'.'+(sm.stars>=3&&S.bpm<100?' Ready for about 5 bpm faster?':'')+'</div>';}
+  if(prevRun){const dd=Math.round(sm.accuracy*100)-prevRun.ac;deltaLine='<div class="delta">Last time on this section: '+prevRun.ac+'% ('+'★'.repeat(prevRun.st)+'). Now '+Math.round(sm.accuracy*100)+'%'+(dd>0?' <span class="up">▲ '+dd+'</span>':dd<0?' <span class="down">▼ '+(-dd)+'</span>':' (same)')+'.'+(sm.stars>=3&&S.bpm<100&&!S.auto?' Ready for about 5 bpm faster?':'')+'</div>';}
   const next=S.phrase<song().sections.length-1;
   m.innerHTML='<div class="card"><h2>'+(sm.stars>=3?'Lovely playing':sm.stars===2?'Getting there':sm.stars===1?'Good start':'Keep at it')+'</h2><div class="stars">'+'★'.repeat(sm.stars)+'<span style="color:#34415f">'+'★'.repeat(3-sm.stars)+'</span></div>'+
-   '<div style="color:var(--mut);font-size:13px">Score '+sm.score.toLocaleString('en-GB')+' · best streak '+sm.bestCombo+'</div>'+deltaLine+'<ul>'+sm.lines.map(l=>'<li>'+l.replace(/</g,'&lt;')+'</li>').join('')+'</ul>'+
+   '<div style="color:var(--mut);font-size:13px">Score '+sm.score.toLocaleString('en-GB')+' · best streak '+sm.bestCombo+'</div>'+deltaLine+(autoLine?'<div class="delta" style="color:#bfe3ff">⏱ '+autoLine+'</div>':'')+'<ul>'+sm.lines.map(l=>'<li>'+l.replace(/</g,'&lt;')+'</li>').join('')+'</ul>'+(slips?'<div style="font-weight:700;font-size:13px;margin-top:4px">Wrong notes</div><ul>'+slips+'</ul>':'')+
    '<div class="row"><button class="btn go" id="sAgain">Try again</button>'+(next&&sm.stars>=1?'<button class="btn" id="sNext">Next section</button>':'')+'<button class="btn" id="sClose">Close</button></div></div>';
   $('#sAgain').onclick=()=>{m.hidden=true;prep();startRun();};
   const sn=$('#sNext');if(sn)sn.onclick=()=>{m.hidden=true;exitLesson();choosePhrase(S.phrase+1);};
@@ -1048,6 +1061,56 @@ function showSummary(sm){
   setRunUI(false);buildChips();
 }
 
+/* ---------- metronome, auto tempo, wrong notes ---------- */
+S.metro=lsGet('ibm.metro')==='1';S.auto=lsGet('ibm.auto')!=='0';
+let nextBeat=null,lastBeatIdx=null,liveWin=[],liveAdj=0,lastAdj=-99,runSlowed=false,autoNote=null;
+function syncOpts(){$('#metroChk').checked=S.metro;$('#autoChk').checked=S.auto;$('#lessonM').classList.toggle('on',S.metro);}
+syncOpts();
+$('#metroChk').onchange=e=>{S.metro=e.target.checked;lsSet('ibm.metro',S.metro?'1':'0');syncOpts();};
+$('#autoChk').onchange=e=>{S.auto=e.target.checked;lsSet('ibm.auto',S.auto?'1':'0');syncOpts();};
+$('#lessonM').onclick=()=>{S.metro=!S.metro;lsSet('ibm.metro',S.metro?'1':'0');syncOpts();};
+const isBarStart=b=>{const sg=song();return b>=sg.pickup&&Math.abs(((b-sg.pickup)/sg.bpb)-Math.round((b-sg.pickup)/sg.bpb))<1e-9;};
+function metro(){
+  const st=eng.state;
+  if(!S.metro||!eng.running||st==='demo'||st==='countin'){if(st!=='play'&&st!=='learn'){nextBeat=null;lastBeatIdx=null;}return;}
+  const a=ac;if(!a)return;
+  if(st==='play'){
+    if(nextBeat==null)nextBeat=Math.ceil(eng.startBeat-1e-6);
+    const lat=outLat();
+    for(let g=0;g<4;g++){const dt=(nextBeat-eng.pos)*60/eng.bpm-lat;if(dt>0.25)break;if(dt>-0.04)click(a.currentTime+Math.max(0.003,dt),isBarStart(nextBeat));nextBeat++;}
+  }else if(st==='learn'){
+    const idx=Math.floor(eng.pos+1e-6);
+    if(lastBeatIdx==null)lastBeatIdx=idx;
+    else if(idx>lastBeatIdx){click(a.currentTime+0.005,isBarStart(idx));lastBeatIdx=idx;}
+  }
+}
+function flashTempo(text,dir){autoNote={t:now(),text:text,dir:dir};}
+function setTempo(nb,why){
+  S.bpm=nb;$('#bpm').value=nb;$('#bpmV').textContent=nb+' bpm';lsSet('ibm.bpm.'+song().id,String(nb));
+}
+/* during a Play along run: if most of the last few notes went wrong, ease off by about 10% */
+function liveOutcome(bad){
+  liveWin.push(bad?1:0);if(liveWin.length>8)liveWin.shift();
+  if(!S.auto||eng.state!=='play'||liveWin.length<6||liveAdj>=3||now()-lastAdj<4||eng.bpm<=32)return;
+  if(liveWin.reduce((x,y)=>x+y,0)>=5){
+    const nb=Math.max(30,Math.round(eng.bpm*0.9));eng.setBpm(nb,now());setTempo(nb);
+    liveAdj++;lastAdj=now();liveWin=[];runSlowed=true;flashTempo('Slowing down to '+nb+' bpm','down');
+  }
+}
+function wrongList(){
+  const out=[];for(const r of eng.recs){for(const w of r.wrongs)out.push({exp:r.n.midi,got:w,where:IBM.where(r.n)});}
+  return out;
+}
+let nextFlash=null;
+function autoAfter(){
+  if(!S.auto)return '';
+  if(runSlowed)return 'Auto tempo eased you down during that run. Your next try starts at '+S.bpm+' bpm.';
+  const same=hist.filter(x=>x.s===song().id&&x.p===S.phrase&&x.h===S.hands&&x.m===S.mode&&x.bpm===S.bpm).slice(-2);
+  if(same.length<2)return '';
+  if(same.every(x=>x.ac<65)&&S.bpm>32){const nb=Math.max(30,S.bpm-6);setTempo(nb);nextFlash={text:'Slowed to '+nb+' bpm',dir:'down'};return 'Two tough runs in a row, so auto tempo has slowed to '+nb+' bpm for your next try.';}
+  if(same.every(x=>x.ac>=90&&x.st>=3)&&S.bpm<Math.min(100,Math.round(song().bpm*1.3))){const nb=Math.min(100,S.bpm+4);setTempo(nb);nextFlash={text:'Up to '+nb+' bpm',dir:'up'};return 'Two strong runs in a row, so auto tempo has nudged up to '+nb+' bpm.';}
+  return '';
+}
 /* ---------- practice history and progress ---------- */
 let hist=[];
 function loadHist(){try{const a=JSON.parse(lsGet('ibm.hist')||'[]');hist=Array.isArray(a)?a:[];}catch(e){hist=[];}}
@@ -1060,7 +1123,7 @@ function secLabel(id,p){const d=songById(id);const sec=d&&(d.sections||[])[p];re
 const modeName=m=>m==='learn'?'Learn':'Play along';
 const handName=h=>h==='R'?'Right':h==='L'?'Left':'Both';
 function recordRun(sm){
-  const e={t:Date.now(),s:song().id,p:S.phrase,h:S.hands,m:S.mode,bpm:S.bpm,st:sm.stars,sc:sm.score,ac:Math.round(sm.accuracy*100),ov:Math.round(sm.overall*100),c:sm.bestCombo};
+  const e={t:Date.now(),s:song().id,p:S.phrase,h:S.hands,m:S.mode,bpm:S.bpm,st:sm.stars,sc:sm.score,ac:Math.round(sm.accuracy*100),ov:Math.round(sm.overall*100),c:sm.bestCombo,w:wrongList().slice(0,14).map(x=>[x.exp,x.got]),ms:eng.recs.filter(r=>r.status==='missed').map(r=>r.n.midi).slice(0,14)};
   const prev=[...hist].reverse().find(x=>x.s===e.s&&x.p===e.p&&x.h===e.h&&x.m===e.m);
   hist.push(e);saveHist();return prev;
 }
@@ -1090,7 +1153,12 @@ function renderProgress(){
   const sel=$('#progSec'),cur=sel.value;sel.innerHTML=song().sections.map((p,i)=>'<option value="'+i+'">'+p.label.replace(/</g,'&lt;')+'</option>').join('');
   sel.value=(cur!==''&&+cur<song().sections.length)?cur:String(S.phrase);
   const arr=mine.filter(h=>h.p===+sel.value);
-  $('#progChart').innerHTML=chartSVG(arr);$('#progTrend').innerHTML=trendText(arr);
+  {const pairs={},missed={};for(const h of mine.slice(-60)){for(const w of (h.w||[])){const k=w[0]+'>'+w[1];pairs[k]=(pairs[k]||0)+1;}for(const m of (h.ms||[]))missed[m]=(missed[m]||0)+1;}
+   const top=(o,n)=>Object.entries(o).sort((a,b)=>b[1]-a[1]).slice(0,n);
+   const pl=top(pairs,5).map(([k,c])=>{const [e,g]=k.split('>').map(Number);return '<li>Playing '+nm(g,true)+' instead of '+nm(e,true)+' <span style="color:var(--mut)">· '+c+'×</span></li>';}).join('');
+   const ml=top(missed,5).map(([m,c])=>'<li>Missing '+nm(+m,true)+' <span style="color:var(--mut)">· '+c+'×</span></li>').join('');
+   $('#progSlips').innerHTML=(pl||ml)?'<ul style="margin:4px 0;padding-left:18px;font-size:14px">'+pl+ml+'</ul>':'<p style="color:var(--mut)">No slips recorded yet. They will show here once you have played a few runs.</p>';}
+    $('#progChart').innerHTML=chartSVG(arr);$('#progTrend').innerHTML=trendText(arr);
   $('#progTable').innerHTML='<table><tr><th>Section</th><th>Runs</th><th>Best</th><th>Latest</th></tr>'+song().sections.map((p,i)=>{const a=mine.filter(h=>h.p===i);return '<tr><td>'+p.label.replace(/</g,'&lt;')+'</td><td>'+a.length+'</td><td>'+(a.length?'★'.repeat(Math.max(...a.map(h=>h.st)))+' '+Math.max(...a.map(h=>h.ac))+'%':'–')+'</td><td>'+(a.length?a[a.length-1].ac+'%':'–')+'</td></tr>';}).join('')+'</table>';
   const rec=[...hist].reverse().slice(0,10);
   $('#progRecent').innerHTML=rec.length?'<table><tr><th>When</th><th>What</th><th>Result</th></tr>'+rec.map(h=>{const d=songById(h.s);return '<tr><td>'+fmtDate(h.t)+'</td><td>'+(d?d.title:'Song')+' · '+secLabel(h.s,h.p).replace(/</g,'&lt;')+'<br><span style="color:var(--mut)">'+modeName(h.m)+', '+handName(h.h)+' hand, '+h.bpm+' bpm</span></td><td>'+'★'.repeat(h.st)+' '+h.ac+'%<br><span style="color:var(--mut)">'+h.sc.toLocaleString('en-GB')+' pts</span></td></tr>';}).join('')+'</table>':'<p style="color:var(--mut)">Nothing yet. Finish a run and it will appear here.</p>';
@@ -1136,10 +1204,11 @@ async function updateWake(){
 document.addEventListener('visibilitychange',updateWake);
 function startRun(){
   ctxAudio();$('#sum').hidden=true;prep();history.length=0;$('#hist').innerHTML='';
-  tracker.reset();poly.reset();
+  tracker.reset();poly.reset();liveWin=[];liveAdj=0;lastAdj=-99;runSlowed=false;nextBeat=null;lastBeatIdx=null;
   const t=now()+0.05+outLat();eng.start(t);
   if(eng.state==='countin'){const a=ctxAudio(),spb=60/S.bpm,at=a.currentTime+0.05;for(let i=0;i<eng.countIn;i++)click(at+i*spb,i===0);}
   setRunUI(true);updateNext();
+  if(nextFlash){flashTempo(nextFlash.text,nextFlash.dir);nextFlash=null;}
 }
 function stopRun(){
   demoVoices.forEach(v=>v.release(0));demoVoices=[];tracker.muted=false;poly.muted=false;
@@ -1201,6 +1270,7 @@ function targetsNow(){
 function draw(){
   const t=now(),dt=Math.min(.1,t-lastDraw);lastDraw=t;
   if(eng.running)eng.update(t);
+  metro();
   if(!CW||!whites.length)return;
   ctx.clearRect(0,0,CW,CH);
   const g=ctx.createLinearGradient(0,0,0,laneH);g.addColorStop(0,'#0b1326');g.addColorStop(1,'#15233f');ctx.fillStyle=g;ctx.fillRect(0,0,CW,laneH);
@@ -1229,9 +1299,16 @@ function draw(){
     const pop=reduce?0:Math.max(0,1-(now()-hudPop)/0.28),sc=1+0.22*pop;
     ctx.textAlign='left';ctx.font='700 '+lab+'px system-ui';ctx.fillStyle='rgba(190,205,235,.8)';ctx.fillText('SCORE',pad,pad+lab-2);
     ctx.save();ctx.translate(pad,pad+lab+big*0.92);ctx.scale(sc,sc);ctx.font='800 '+big+'px system-ui';ctx.fillStyle=pop>0?'#fff4b8':'#ffffff';ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=6;ctx.fillText(eng.score.toLocaleString('en-GB'),0,0);ctx.restore();
-    const mult=Math.min(4,1+Math.floor(eng.combo/8)),rx=CW-(lesson?66:pad),hot=eng.combo>=8;
+    const mult=Math.min(4,1+Math.floor(eng.combo/8)),rx=CW-(lesson?112:pad),hot=eng.combo>=8;
     ctx.textAlign='right';ctx.font='700 '+lab+'px system-ui';ctx.fillStyle='rgba(190,205,235,.8)';ctx.fillText('STREAK',rx,pad+lab-2);
     ctx.font='800 '+Math.round(big*0.8)+'px system-ui';ctx.fillStyle=hot?'#ffe27a':'#ffffff';ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=6;ctx.fillText(String(eng.combo)+(mult>1?'  ×'+mult:''),rx,pad+lab+big*0.78);ctx.shadowBlur=0;}
+  if(S.auto&&eng.running&&eng.state!=='demo'){
+    const age=autoNote?now()-autoNote.t:99,flash=age<4,a=flash?Math.min(1,(4-age)*1.5):1;
+    const txt=flash?(autoNote.dir==='down'?'▼ ':'▲ ')+autoNote.text:'AUTO TEMPO · '+eng.bpm+' bpm',fs=flash?(lesson?17:15):(lesson?12:11);
+    ctx.font='800 '+fs+'px system-ui';const w=ctx.measureText(txt).width+26,h=fs+14,x=CW/2-w/2,y=laneH-Math.max(18,0.28*ppb)-h-(flash?18:14);
+    ctx.save();ctx.globalAlpha=flash?1:0.8;ctx.fillStyle=flash?(autoNote.dir==='down'?'rgba(255,180,84,'+(0.25+0.65*a)+')':'rgba(84,224,138,'+(0.25+0.65*a)+')'):'rgba(124,196,255,.14)';rr(x,y,w,h,h/2);ctx.fill();
+    ctx.strokeStyle=flash?(autoNote.dir==='down'?'#ffb454':'#54e08a'):'rgba(124,196,255,.6)';ctx.lineWidth=1.5;rr(x,y,w,h,h/2);ctx.stroke();
+    ctx.fillStyle=flash?'#101826':'#bfe3ff';ctx.textAlign='center';ctx.fillText(txt,CW/2,y+h/2+fs*0.36);ctx.restore();}
   if(eng.state==='countin'){const n=Math.ceil(eng.startBeat-eng.pos-0.0001);ctx.textAlign='center';ctx.fillStyle='rgba(255,255,255,.9)';ctx.font='800 84px system-ui';ctx.fillText(String(Math.max(1,n)),CW/2,laneH*0.46);}
   if(eng.state==='idle'&&!eng.recs.some(r=>r.status!=='pending')){ctx.textAlign='center';ctx.fillStyle='rgba(200,215,245,.7)';ctx.font='600 13px system-ui';ctx.fillText(S.mode==='learn'?'Learn mode: the clock waits for you':'Play along: gems fall to the beat',CW/2,laneH*0.16);}
   if(eng.running&&Math.floor(t*4)!==Math.floor((t-dt)*4))updateNext();
