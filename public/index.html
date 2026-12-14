@@ -32,6 +32,18 @@ button{font:inherit;color:inherit}
 .phr button{flex:0 0 auto;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:7px 11px;font-size:13px;cursor:pointer}
 .phr button[aria-pressed=true]{border-color:var(--ice);background:#17284a;color:#fff}
 .phr small{display:block;color:var(--amber);font-size:11px;letter-spacing:1px;min-height:13px}
+.sheet{position:fixed;inset:0;z-index:60;background:#0b1326;overflow:auto;padding:14px;-webkit-overflow-scrolling:touch}
+.sheet[hidden]{display:none}
+.sheet .wrap{max-width:760px;margin:0 auto}
+.sheet h2{margin:0 0 4px;font-size:20px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:12px 0}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.tile b{display:block;font-size:24px}.tile span{color:var(--mut);font-size:12px}
+.sheet table{width:100%;border-collapse:collapse;font-size:13px}
+.sheet th{color:var(--mut);font-weight:600;text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+.sheet td{padding:7px 4px;border-bottom:1px solid rgba(255,255,255,.05)}
+.delta{margin:6px 0 2px;font-size:13px;color:#c9d6f2}
+.up{color:var(--ok)}.down{color:var(--amber)}
 </style>
 <div class="top">
   <div>
@@ -40,7 +52,7 @@ button{font:inherit;color:inherit}
   </div>
   <span class="chip" id="micChip">Mic off</span>
 </div>
-<div class="songrow"><select id="songSel" aria-label="Choose a song"></select><button class="btn small" id="delSong" hidden>Delete</button></div>
+<div class="songrow"><select id="songSel" aria-label="Choose a song"></select><button class="btn small" id="progBtn">Progress</button><button class="btn small" id="delSong" hidden>Delete</button></div>
 <div class="phr" id="phr" role="group" aria-label="Choose a section"></div>
 
 <style>
@@ -52,7 +64,8 @@ button{font:inherit;color:inherit}
 body.lesson{overflow:hidden}
 #lessonX{display:none;position:absolute;top:8px;right:8px;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:rgba(12,20,40,.82);color:#e8eefc;font-size:20px;line-height:1;cursor:pointer;z-index:5;align-items:center;justify-content:center}
 .stage.full #lessonX{display:flex}
-#cue{position:absolute;left:50%;top:34px;transform:translateX(-50%);max-width:92%;padding:7px 14px;border-radius:999px;font-weight:600;font-size:14px;text-align:center;background:rgba(12,20,40,.88);border:1px solid var(--line);opacity:0;transition:opacity .2s;pointer-events:none}
+.stage.full #cue{top:96px}
+#cue{position:absolute;left:50%;top:70px;transform:translateX(-50%);max-width:92%;padding:7px 14px;border-radius:999px;font-weight:600;font-size:14px;text-align:center;background:rgba(12,20,40,.88);border:1px solid var(--line);opacity:0;transition:opacity .2s;pointer-events:none}
 #cue.show{opacity:1}
 #cue.good{border-color:var(--ok);color:var(--ok)}
 #cue.warn{border-color:var(--amber);color:var(--amber)}
@@ -66,6 +79,17 @@ body.lesson{overflow:hidden}
 .card li{margin:4px 0}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 </style>
+<div class="sheet" id="prog" hidden><div class="wrap">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2>Your progress</h2><button class="btn small" id="progClose">Close</button></div>
+  <p style="color:var(--mut);font-size:13px;margin:0">Saved on this device only. Nothing is uploaded.</p>
+  <div class="tiles" id="progTiles"></div>
+  <label style="display:block;margin:6px 0">Section <select id="progSec" style="margin-left:6px"></select></label>
+  <div id="progChart"></div>
+  <p id="progTrend" class="delta"></p>
+  <h3 style="margin:16px 0 4px;font-size:15px">Sections of this song</h3><div id="progTable"></div>
+  <h3 style="margin:16px 0 4px;font-size:15px">Recent practice</h3><div id="progRecent"></div>
+  <div class="row" style="margin-top:14px"><button class="btn small" id="progCopy">Copy as text</button><button class="btn small" id="progClear">Clear history</button></div>
+</div></div>
 <div class="stage">
   <canvas id="cv"></canvas>
   <div id="cue" role="status" aria-live="polite"></div>
@@ -1011,15 +1035,73 @@ function bestKey(){return 'ibm.best.'+song().id+'.'+S.phrase+'.'+S.mode+'.'+S.ha
 function showSummary(sm){
   let prev=0;try{prev=+localStorage.getItem(bestKey())||0;if(sm.stars>prev)localStorage.setItem(bestKey(),String(sm.stars));}catch(e){}
   const m=$('#sum');m.hidden=false;
+  const prevRun=recordRun(sm);
+  let deltaLine='';
+  if(prevRun){const dd=Math.round(sm.accuracy*100)-prevRun.ac;deltaLine='<div class="delta">Last time on this section: '+prevRun.ac+'% ('+'★'.repeat(prevRun.st)+'). Now '+Math.round(sm.accuracy*100)+'%'+(dd>0?' <span class="up">▲ '+dd+'</span>':dd<0?' <span class="down">▼ '+(-dd)+'</span>':' (same)')+'.'+(sm.stars>=3&&S.bpm<100?' Ready for about 5 bpm faster?':'')+'</div>';}
   const next=S.phrase<song().sections.length-1;
   m.innerHTML='<div class="card"><h2>'+(sm.stars>=3?'Lovely playing':sm.stars===2?'Getting there':sm.stars===1?'Good start':'Keep at it')+'</h2><div class="stars">'+'★'.repeat(sm.stars)+'<span style="color:#34415f">'+'★'.repeat(3-sm.stars)+'</span></div>'+
-   '<div style="color:var(--mut);font-size:13px">Score '+sm.score.toLocaleString('en-GB')+' · best streak '+sm.bestCombo+'</div><ul>'+sm.lines.map(l=>'<li>'+l.replace(/</g,'&lt;')+'</li>').join('')+'</ul>'+
+   '<div style="color:var(--mut);font-size:13px">Score '+sm.score.toLocaleString('en-GB')+' · best streak '+sm.bestCombo+'</div>'+deltaLine+'<ul>'+sm.lines.map(l=>'<li>'+l.replace(/</g,'&lt;')+'</li>').join('')+'</ul>'+
    '<div class="row"><button class="btn go" id="sAgain">Try again</button>'+(next&&sm.stars>=1?'<button class="btn" id="sNext">Next section</button>':'')+'<button class="btn" id="sClose">Close</button></div></div>';
   $('#sAgain').onclick=()=>{m.hidden=true;prep();startRun();};
   const sn=$('#sNext');if(sn)sn.onclick=()=>{m.hidden=true;exitLesson();choosePhrase(S.phrase+1);};
   $('#sClose').onclick=()=>{m.hidden=true;prep();setRunUI(false);exitLesson();};
   setRunUI(false);buildChips();
 }
+
+/* ---------- practice history and progress ---------- */
+let hist=[];
+function loadHist(){try{const a=JSON.parse(lsGet('ibm.hist')||'[]');hist=Array.isArray(a)?a:[];}catch(e){hist=[];}}
+function saveHist(){if(hist.length>600)hist=hist.slice(-600);lsSet('ibm.hist',JSON.stringify(hist));}
+loadHist();
+const dayKey=t=>{const d=new Date(t);return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate();};
+const fmtDate=t=>new Date(t).toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+function songById(id){return allDefs().find(d=>d.id===id);}
+function secLabel(id,p){const d=songById(id);const sec=d&&(d.sections||[])[p];return sec?sec.label:'Section '+(p+1);}
+const modeName=m=>m==='learn'?'Learn':'Play along';
+const handName=h=>h==='R'?'Right':h==='L'?'Left':'Both';
+function recordRun(sm){
+  const e={t:Date.now(),s:song().id,p:S.phrase,h:S.hands,m:S.mode,bpm:S.bpm,st:sm.stars,sc:sm.score,ac:Math.round(sm.accuracy*100),ov:Math.round(sm.overall*100),c:sm.bestCombo};
+  const prev=[...hist].reverse().find(x=>x.s===e.s&&x.p===e.p&&x.h===e.h&&x.m===e.m);
+  hist.push(e);saveHist();return prev;
+}
+function streakDays(){
+  const days=new Set(hist.map(h=>dayKey(h.t)));let n=0,d=new Date();
+  if(!days.has(dayKey(d)))d.setDate(d.getDate()-1);
+  while(days.has(dayKey(d))){n++;d.setDate(d.getDate()-1);}return n;
+}
+function trendText(arr){
+  if(arr.length<4)return 'Play this section a few more times and your trend will appear here.';
+  const k=Math.max(2,Math.floor(arr.length/3)),a=arr.slice(0,k).reduce((x,y)=>x+y.ac,0)/k,b=arr.slice(-k).reduce((x,y)=>x+y.ac,0)/k,d=Math.round(b-a);
+  return d>=3?'<span class="up">▲ Up '+d+' points</span> since you started (from about '+Math.round(a)+'% to '+Math.round(b)+'%).':d<=-3?'<span class="down">▼ Down '+(-d)+' points</span> lately. Try a slower tempo or Learn mode.':'Holding steady at about '+Math.round(b)+'%. Try a slightly faster tempo to keep growing.';
+}
+function chartSVG(arr){
+  if(!arr.length)return '<p style="color:var(--mut)">No attempts yet for this section.</p>';
+  const pts=arr.slice(-30),W=640,H=190,L=34,R=10,T=10,B=22,n=pts.length,xs=i=>n===1?(L+W-R)/2:L+(W-L-R)*i/(n-1),ys=v=>T+(H-T-B)*(1-v/100);
+  let g='';for(const v of [0,50,100])g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+ys(v)+'" y2="'+ys(v)+'" stroke="rgba(255,255,255,.12)"/><text x="4" y="'+(ys(v)+4)+'" fill="#8fa0c4" font-size="11">'+v+'%</text>';
+  const line=pts.map((q,i)=>(i?'L':'M')+xs(i).toFixed(1)+' '+ys(q.ac).toFixed(1)).join(' ');
+  const dots=pts.map((q,i)=>'<circle cx="'+xs(i).toFixed(1)+'" cy="'+ys(q.ac).toFixed(1)+'" r="4.5" fill="'+(q.m==='learn'?'#7cc4ff':'#ffb454')+'"/>').join('');
+  return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="Accuracy over your recent attempts">'+g+'<path d="'+line+'" fill="none" stroke="rgba(190,225,255,.55)" stroke-width="2"/>'+dots+
+    '<text x="'+L+'" y="'+(H-4)+'" fill="#8fa0c4" font-size="11">'+fmtDate(pts[0].t)+'</text><text x="'+(W-R)+'" y="'+(H-4)+'" text-anchor="end" fill="#8fa0c4" font-size="11">'+fmtDate(pts[n-1].t)+'</text></svg>'+
+    '<div style="font-size:12px;color:var(--mut)"><span style="color:#7cc4ff">●</span> Learn &nbsp; <span style="color:#ffb454">●</span> Play along &nbsp; accuracy = notes right first time</div>';
+}
+function renderProgress(){
+  const sid=song().id,mine=hist.filter(h=>h.s===sid),weekAgo=Date.now()-7*864e5;
+  $('#progTiles').innerHTML=[[streakDays(),'day streak'],[hist.filter(h=>h.t>=weekAgo).length,'runs this week'],[hist.length,'runs in total'],[mine.length?Math.max(...mine.map(h=>h.st))+'★':'–','best on this song']].map(x=>'<div class="tile"><b>'+x[0]+'</b><span>'+x[1]+'</span></div>').join('');
+  const sel=$('#progSec'),cur=sel.value;sel.innerHTML=song().sections.map((p,i)=>'<option value="'+i+'">'+p.label.replace(/</g,'&lt;')+'</option>').join('');
+  sel.value=(cur!==''&&+cur<song().sections.length)?cur:String(S.phrase);
+  const arr=mine.filter(h=>h.p===+sel.value);
+  $('#progChart').innerHTML=chartSVG(arr);$('#progTrend').innerHTML=trendText(arr);
+  $('#progTable').innerHTML='<table><tr><th>Section</th><th>Runs</th><th>Best</th><th>Latest</th></tr>'+song().sections.map((p,i)=>{const a=mine.filter(h=>h.p===i);return '<tr><td>'+p.label.replace(/</g,'&lt;')+'</td><td>'+a.length+'</td><td>'+(a.length?'★'.repeat(Math.max(...a.map(h=>h.st)))+' '+Math.max(...a.map(h=>h.ac))+'%':'–')+'</td><td>'+(a.length?a[a.length-1].ac+'%':'–')+'</td></tr>';}).join('')+'</table>';
+  const rec=[...hist].reverse().slice(0,10);
+  $('#progRecent').innerHTML=rec.length?'<table><tr><th>When</th><th>What</th><th>Result</th></tr>'+rec.map(h=>{const d=songById(h.s);return '<tr><td>'+fmtDate(h.t)+'</td><td>'+(d?d.title:'Song')+' · '+secLabel(h.s,h.p).replace(/</g,'&lt;')+'<br><span style="color:var(--mut)">'+modeName(h.m)+', '+handName(h.h)+' hand, '+h.bpm+' bpm</span></td><td>'+'★'.repeat(h.st)+' '+h.ac+'%<br><span style="color:var(--mut)">'+h.sc.toLocaleString('en-GB')+' pts</span></td></tr>';}).join('')+'</table>':'<p style="color:var(--mut)">Nothing yet. Finish a run and it will appear here.</p>';
+}
+function openProgress(){renderProgress();$('#prog').hidden=false;}
+$('#progBtn').onclick=openProgress;
+$('#progClose').onclick=()=>{$('#prog').hidden=true;};
+$('#progSec').onchange=renderProgress;
+$('#progClear').onclick=()=>{if(confirm('Delete all your practice history on this device? This cannot be undone.')){hist=[];saveHist();renderProgress();}};
+$('#progCopy').onclick=()=>{const t=hist.map(h=>{const d=songById(h.s);return fmtDate(h.t)+' | '+(d?d.title:h.s)+' | '+secLabel(h.s,h.p)+' | '+modeName(h.m)+', '+handName(h.h)+', '+h.bpm+' bpm | '+h.st+' stars, '+h.ac+'% accurate, '+h.sc+' pts';}).join('\n');try{navigator.clipboard.writeText(t||'No history yet.');$('#progCopy').textContent='Copied';setTimeout(()=>$('#progCopy').textContent='Copy as text',1500);}catch(e){}};
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#prog').hidden)$('#prog').hidden=true;});
 
 /* ---------- run control ---------- */
 let demoVoices=[];
@@ -1105,7 +1187,7 @@ function resize(){
 }
 new ResizeObserver(resize).observe(cv);
 const snow=Array.from({length:34},()=>({x:Math.random(),y:Math.random(),r:.6+Math.random()*1.6,v:.02+Math.random()*.05,s:Math.random()*6}));
-let lastDraw=now();
+let lastDraw=now(),hudPrev=0,hudPop=-9;
 const yOf=b=>laneH-(b-eng.pos)*ppb;
 
 function targetsNow(){
@@ -1128,7 +1210,7 @@ function draw(){
   ctx.strokeStyle='rgba(255,255,255,.05)';ctx.lineWidth=1;ctx.beginPath();for(let i=1;i<whites.length;i++){ctx.moveTo(i*ww,0);ctx.lineTo(i*ww,laneH);}ctx.stroke();
   const b0=Math.floor(eng.pos-0.2),b1=Math.ceil(eng.pos+laneH/ppb+1);
   ctx.font='600 10px system-ui';ctx.textAlign='left';
-  for(let b=b0;b<=b1;b++){const y=yOf(b);if(y<0||y>laneH)continue;const sg0=song(),bar=b>=sg0.pickup&&Math.abs(((b-sg0.pickup)/sg0.bpb)-Math.round((b-sg0.pickup)/sg0.bpb))<1e-9;ctx.strokeStyle=bar?'rgba(160,190,255,.28)':'rgba(255,255,255,.06)';ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(CW,y);ctx.stroke();if(bar&&y>34){ctx.fillStyle='rgba(160,190,255,.55)';ctx.fillText('BAR '+(Math.round((b-sg0.pickup)/sg0.bpb)+1),6,y-3);}}
+  for(let b=b0;b<=b1;b++){const y=yOf(b);if(y<0||y>laneH)continue;const sg0=song(),bar=b>=sg0.pickup&&Math.abs(((b-sg0.pickup)/sg0.bpb)-Math.round((b-sg0.pickup)/sg0.bpb))<1e-9;ctx.strokeStyle=bar?'rgba(160,190,255,.28)':'rgba(255,255,255,.06)';ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(CW,y);ctx.stroke();if(bar&&y>(lesson?96:68)){ctx.fillStyle='rgba(160,190,255,.55)';ctx.fillText('BAR '+(Math.round((b-sg0.pickup)/sg0.bpb)+1),6,y-3);}}
   ctx.save();ctx.beginPath();ctx.rect(0,0,CW,laneH);ctx.clip();
   for(const r of eng.recs){const n=r.n,yB=yOf(n.start),yT=yOf(n.end);if(yT>laneH||yB<-20)continue;gem(r,yB,yT,t);}
   ctx.restore();
@@ -1142,8 +1224,14 @@ function draw(){
   for(let i=fx.length-1;i>=0;i--){const f=fx[i],a=(t-f.t0)/(f.k==='ring'?.45:.9);if(a>=1){fx.splice(i,1);continue;}
     if(f.k==='ring'){ctx.strokeStyle=f.c;ctx.globalAlpha=1-a;ctx.lineWidth=3;ctx.beginPath();ctx.arc(f.x,laneH,10+a*38,0,6.3);ctx.stroke();ctx.globalAlpha=1;}
     else{ctx.globalAlpha=1-a;ctx.fillStyle=f.c;ctx.font='800 14px system-ui';ctx.textAlign='center';ctx.fillText(f.s,Math.max(24,Math.min(CW-24,f.x)),laneH-30-a*46);ctx.globalAlpha=1;}}
-  ctx.textAlign='left';ctx.font='700 12px system-ui';ctx.fillStyle='rgba(232,238,252,.85)';ctx.fillText('SCORE '+eng.score.toLocaleString('en-GB'),10,20);
-  ctx.textAlign='right';const mult=Math.min(4,1+Math.floor(eng.combo/8));ctx.fillStyle=eng.combo>=8?'#ffe27a':'rgba(232,238,252,.85)';ctx.fillText((eng.combo?'STREAK '+eng.combo+'  ×'+mult:'STREAK 0'),CW-(lesson?58:10),20);
+  {const big=lesson?Math.min(60,Math.max(40,CW*0.042)):Math.min(40,Math.max(30,CW*0.085)),lab=lesson?13:11,pad=lesson?16:12;
+    if(eng.score!==hudPrev){if(eng.score>hudPrev)hudPop=now();hudPrev=eng.score;}
+    const pop=reduce?0:Math.max(0,1-(now()-hudPop)/0.28),sc=1+0.22*pop;
+    ctx.textAlign='left';ctx.font='700 '+lab+'px system-ui';ctx.fillStyle='rgba(190,205,235,.8)';ctx.fillText('SCORE',pad,pad+lab-2);
+    ctx.save();ctx.translate(pad,pad+lab+big*0.92);ctx.scale(sc,sc);ctx.font='800 '+big+'px system-ui';ctx.fillStyle=pop>0?'#fff4b8':'#ffffff';ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=6;ctx.fillText(eng.score.toLocaleString('en-GB'),0,0);ctx.restore();
+    const mult=Math.min(4,1+Math.floor(eng.combo/8)),rx=CW-(lesson?66:pad),hot=eng.combo>=8;
+    ctx.textAlign='right';ctx.font='700 '+lab+'px system-ui';ctx.fillStyle='rgba(190,205,235,.8)';ctx.fillText('STREAK',rx,pad+lab-2);
+    ctx.font='800 '+Math.round(big*0.8)+'px system-ui';ctx.fillStyle=hot?'#ffe27a':'#ffffff';ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=6;ctx.fillText(String(eng.combo)+(mult>1?'  ×'+mult:''),rx,pad+lab+big*0.78);ctx.shadowBlur=0;}
   if(eng.state==='countin'){const n=Math.ceil(eng.startBeat-eng.pos-0.0001);ctx.textAlign='center';ctx.fillStyle='rgba(255,255,255,.9)';ctx.font='800 84px system-ui';ctx.fillText(String(Math.max(1,n)),CW/2,laneH*0.46);}
   if(eng.state==='idle'&&!eng.recs.some(r=>r.status!=='pending')){ctx.textAlign='center';ctx.fillStyle='rgba(200,215,245,.7)';ctx.font='600 13px system-ui';ctx.fillText(S.mode==='learn'?'Learn mode: the clock waits for you':'Play along: gems fall to the beat',CW/2,laneH*0.16);}
   if(eng.running&&Math.floor(t*4)!==Math.floor((t-dt)*4))updateNext();
