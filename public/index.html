@@ -504,14 +504,36 @@ function detectPitch(frame,sr){
 }
 
 /* Turns a stream of audio frames into note on/off events (one note at a time). */
+/* strike detector: tracks level and "click" (high-frequency energy) in 5 ms blocks, so a key struck again while it is still ringing shows up as a sudden rise */
+class Onset{
+  constructor(){this.blocks=[];this.lastT=null;}
+  reset(){this.blocks=[];this.lastT=null;}
+  push(frame,sr,t){
+    const n=frame.length,B=Math.max(32,Math.round(sr*0.005));
+    const adv=this.lastT==null?B*4:Math.min(n-2,Math.max(B,Math.round((t-this.lastT)*sr)));this.lastT=t;
+    const nb=Math.max(1,Math.floor(adv/B));
+    for(let b=nb-1;b>=0;b--){const e1=n-b*B,s1=e1-B;if(s1<1)continue;let e=0,h=0;
+      for(let i=s1;i<e1;i++){const x=frame[i],d=x-frame[i-1];e+=x*x;h+=d*d;}
+      this.blocks.push({t:t-b*B/sr,e:10*Math.log10(e/B+1e-10),h:10*Math.log10(h/B+1e-10)});}
+    if(this.blocks.length>80)this.blocks.splice(0,this.blocks.length-80);
+  }
+  rise(t){
+    let re=-99,rh=-99,be=-99,bh=-99,have=false;
+    for(const b of this.blocks){const a=t-b.t;
+      if(a<=0.025){if(b.e>re)re=b.e;if(b.h>rh)rh=b.h;}
+      else if(a>=0.035&&a<=0.11){have=true;if(b.e>be)be=b.e;if(b.h>bh)bh=b.h;}}
+    return have&&re>-99?{re:re-be,rh:rh-bh}:{re:0,rh:0};
+  }
+}
 class MicTracker{
   constructor(o){o=o||{};this.gate=o.gate||0.01;this.tune=0;this.on=o.on||(()=>{});this.off=o.off||(()=>{});this.muted=false;this.reset();}
-  reset(){this.cur=null;this.pend=null;this.prev=0;this.hist=[];this.lastCand=null;this.rms=0;}
+  reset(){this.cur=null;this.pend=null;this.prev=0;this.hist=[];this.lastCand=null;this.rms=0;this.onset=new Onset();}
   newNote(m,t,r){return {midi:m,t0:t,peak:r,low:r,quiet:0};}
   tick(frame,sr,t){
     if(this.muted){if(this.cur){const c=this.cur;this.cur=null;c.reason='mute';this.off(c.midi,t,c);}this.pend=null;this.lastCand=null;this.rms=0;this.prev=0;this.hist=[];return;}
     const n=frame.length,L=Math.min(1024,n);let s=0;for(let i=n-L;i<n;i++)s+=frame[i]*frame[i];
     const rms=Math.sqrt(s/L);this.rms=rms;const prev=this.prev;this.prev=rms;
+    this.onset.push(frame,sr,t);const rise=this.onset.rise(t);
     this.hist.push(rms);if(this.hist.length>8)this.hist.shift();
     let cand=null;
     if(rms>this.gate){const p=detectPitch(frame,sr);if(p&&p.conf>0.8){const m=69+12*Math.log2(p.f/440)-this.tune,r=Math.round(m);cand={midi:r,cents:(m-r)*100,f:p.f};}}
@@ -523,8 +545,8 @@ class MicTracker{
       if(cur.quiet>=2){this.cur=null;this.pend=null;cur.reason='quiet';this.off(cur.midi,t-0.04,cur);return;}
       const old=this.hist.length>=7?this.hist[this.hist.length-7]:0;
       if(age>0.3&&old>0&&rms<0.35*old&&rms<0.5*cur.peak){this.cur=null;this.pend=null;cur.reason='damper';this.off(cur.midi,t-0.06,cur);return;}
-      if(age>0.15&&cand&&cand.midi===cur.midi&&rms>cur.low*2&&rms>prev*1.25&&rms>0.4*cur.peak){
-        cur.reason='next';this.off(cur.midi,t-0.02,cur);this.cur=this.newNote(cand.midi,t-0.02,rms);this.on(cand.midi,t-0.02,this.cur);return;}
+      if(age>0.12&&(!cand||cand.midi===cur.midi)&&(rms>cur.low*2&&rms>prev*1.25&&rms>0.4*cur.peak&&age>0.15||(rise.re>=2.2||rise.rh>=5.5)&&rms>this.gate*1.2)){
+        cur.reason='next';this.off(cur.midi,t-0.02,cur);this.cur=this.newNote(cur.midi,t-0.02,rms);this.on(cur.midi,t-0.02,this.cur);return;}
       if(cand&&cand.midi!==cur.midi){
         if(this.pend&&this.pend.midi===cand.midi)this.pend.n++;else this.pend={midi:cand.midi,n:1,t0:t};
         if(this.pend.n>=3){const p=this.pend;this.pend=null;cur.reason='next';this.off(cur.midi,p.t0,cur);this.cur=this.newNote(p.midi,p.t0,rms);this.on(p.midi,p.t0,this.cur);}
@@ -576,8 +598,8 @@ function transcribe(D,sr,N,lo,hi,maxN,floor){
   return out;
 }
 class PolyTracker{
-  constructor(o){o=o||{};this.gate=o.gate||0.01;this.on=o.on||(()=>{});this.expect=o.expect||null;this.lo=o.lo||43;this.hi=o.hi||76;this.N=8192;this.muted=false;this.reset();}
-  reset(){this.frames=[];this.rh=[];this.lastOn=-9;this.job=null;this.second=null;this.rms=0;this.last=[];this.lastT=-9;this.lastCand=null;}
+  constructor(o){o=o||{};this.gate=o.gate||0.01;this.on=o.on||(()=>{});this.expect=o.expect||null;this.due=o.due||null;this.lo=o.lo||43;this.hi=o.hi||76;this.N=8192;this.muted=false;this.reset();}
+  reset(){this.frames=[];this.rh=[];this.lastOn=-9;this.job=null;this.second=null;this.rms=0;this.last=[];this.lastT=-9;this.lastCand=null;this.onset=new Onset();this.recent=new Map();}
   /* score of one pitch: weighted energy at its first six partials (partials may be stretched a little on a real piano) */
   scoreOf(D,sr,N,p){
     const df=sr/N,kmax=D.length-3,f0=440*Math.pow(2,(p-69)/12);let s=0;
@@ -585,7 +607,7 @@ class PolyTracker{
     return s;
   }
   /* notes we expect to hear next: judge each one directly against the sound, instead of only guessing blind */
-  guided(D0,D,sr,N,found,floor){
+  guided(D0,D,sr,N,found,floor,A,tNow){
     const exp=(this.expect?this.expect():[]).filter((m,i,a)=>a.indexOf(m)===i&&m>=this.lo-2&&m<=this.hi+2);
     const out=[];if(!exp.length)return out;
     const have=found.slice(),top=Math.max(floor,...found.map(f=>f.s));
@@ -594,6 +616,12 @@ class PolyTracker{
       if(have.some(f=>f.midi===e))continue;
       const rel=have.find(f=>{const d=e-f.midi;return d===12;});
       let s,ok;
+      const dueList=this.due?this.due():[];
+      const heardBefore=this.recent.has(e)&&tNow-this.recent.get(e)<3;
+      if(dueList.includes(e)&&heardBefore&&A&&this.scoreOf(A,sr,N,e)>=floor*3){
+        /* struck again while still ringing: the new sound adds little that is new, but the key is due, was playing a moment ago, and an attack just happened */
+        out.push({midi:e,s:floor*3,guided:true,again:true});have.push({midi:e,s:floor*3});continue;
+      }
       if(rel){
         /* its partials sit on a lower note we already heard (octave, twelfth): accept when that lower note really is in what we expect to hear */
         s=this.scoreOf(D0,sr,N,e);ok=s>=floor*2;
@@ -610,14 +638,15 @@ class PolyTracker{
     }
     return out;
   }
-  analyse(after,before,sr,second){
+  analyse(after,before,sr,second,tNow){
     const N=this.N,A=magSpec(after,N),B=magSpec(before,N),D0=new Float64Array(A.length),D=new Float64Array(A.length);
     for(let i=0;i<D0.length;i++){const d=A[i]-B[i];D0[i]=d>0?d:0;D[i]=D0[i];}
     const floor=this.gate*N*0.12;
     const res=second?[]:transcribe(D,sr,N,this.lo,this.hi,4,floor);
     if(second){for(const f of second.found){const f0=440*Math.pow(2,(f-69)/12);const df=sr/N;for(let h=1;h<=8;h++){const k=Math.round(h*f0/df),w=Math.max(1,Math.round(h*f0*0.022/df));for(let i=k-w;i<=k+w;i++)if(i>=1&&i<D.length-3)D[i]*=0.12;}}}
-    const extra=this.expect?this.guided(D0,D,sr,N,second?second.found.map(m=>({midi:m,s:floor*3})):res,floor):[];
-    return res.concat(extra);
+    const extra=this.expect?this.guided(D0,D,sr,N,second?second.found.map(m=>({midi:m,s:floor*3})):res,floor,A,tNow):[];
+    const all=res.concat(extra);for(const r of all)this.recent.set(r.midi,tNow);
+    return all;
   }
   tick(frame,sr,t){
     if(this.muted){this.reset();return;}
@@ -625,14 +654,15 @@ class PolyTracker{
     const rms=Math.sqrt(s/L);this.rms=rms;
     this.frames.push(Float32Array.from(frame.subarray(Math.max(0,n-this.N))));if(this.frames.length>10)this.frames.shift();
     this.rh.push(rms);if(this.rh.length>8)this.rh.shift();
+    this.onset.push(frame,sr,t);const rise=this.onset.rise(t);
     if(this.rh.length>=5&&!this.job){
       const base=Math.min(...this.rh.slice(-5,-1));
-      if(rms>this.gate*1.5&&rms>1.6*Math.max(base,this.gate*0.5)&&t-this.lastOn>0.12){
+      if(rms>this.gate*1.5&&(rms>1.6*Math.max(base,this.gate*0.5)||rise.re>=2.2||rise.rh>=5.5)&&t-this.lastOn>0.12){
         this.lastOn=t;this.second=null;this.job={tOn:t-0.02,before:this.frames[Math.max(0,this.frames.length-4)]};
       }
     }
     if(this.job&&t-this.job.tOn>=0.16){
-      const res=this.analyse(Float32Array.from(frame.subarray(Math.max(0,n-this.N))),this.job.before,sr),tOn=this.job.tOn;
+      const res=this.analyse(Float32Array.from(frame.subarray(Math.max(0,n-this.N))),this.job.before,sr,null,t),tOn=this.job.tOn;
       const before=this.job.before;this.job=null;this.last=res;this.lastT=t;
       if(this.expect)this.second={tOn,before,found:res.map(r=>r.midi),at:tOn+0.42};
       if(res.length)this.on(res,tOn);
@@ -641,7 +671,7 @@ class PolyTracker{
     if(this.second&&!this.job&&t>=this.second.at){
       const sec=this.second;this.second=null;
       if(this.lastOn<=sec.tOn+0.03){
-        const res=this.analyse(Float32Array.from(frame.subarray(Math.max(0,n-this.N))),sec.before,sr,sec);
+        const res=this.analyse(Float32Array.from(frame.subarray(Math.max(0,n-this.N))),sec.before,sr,sec,t);
         if(res.length){this.last=this.last.concat(res);this.lastT=t;this.on(res,sec.tOn+0.02);}
       }
     }
@@ -845,7 +875,7 @@ function inputOff(m,t,decayed){pressed.delete(m);if(eng.running)eng.noteOff(m,t,
 /* microphone */
 const mic={stream:null,an:null,buf:null,timer:0,floor:0.004};
 const tracker=new MicTracker({gate:0.012,on:(m,t)=>{inputOn(m,t-0.03,'mic');},off:(m,t,i)=>{inputOff(m,t,!!(i&&i.reason==='quiet'));}});
-const poly=new PolyTracker({gate:0.012,expect:()=>eng.running&&eng.state!=='demo'?eng.expected():[],on:(list,t)=>{
+const poly=new PolyTracker({gate:0.012,expect:()=>eng.running&&eng.state!=='demo'?eng.expected():[],due:()=>eng.running&&eng.state!=='demo'?eng.pendingDue().map(r=>r.n.midi):[],on:(list,t)=>{
   const exp=eng.expected(),top=list[0].s;
   for(const c of list){
     const wanted=exp.some(e=>e===c.midi||(Math.abs(e-c.midi)===12&&Math.min(e,c.midi)<=57));
@@ -1076,7 +1106,11 @@ function draw(){
   ctx.save();ctx.beginPath();ctx.rect(0,0,CW,laneH);ctx.clip();
   for(const r of eng.recs){const n=r.n,yB=yOf(n.start),yT=yOf(n.end);if(yT>laneH||yB<-20)continue;gem(r,yB,yT,t);}
   ctx.restore();
-  const sg=ctx.createLinearGradient(0,laneH-26,0,laneH);sg.addColorStop(0,'rgba(124,196,255,0)');sg.addColorStop(1,'rgba(124,196,255,.35)');ctx.fillStyle=sg;ctx.fillRect(0,laneH-26,CW,26);
+  {const gz=Math.max(18,0.28*ppb),pz=Math.max(9,0.12*ppb);
+  const g1=ctx.createLinearGradient(0,laneH-gz,0,laneH);g1.addColorStop(0,'rgba(124,196,255,0.04)');g1.addColorStop(1,'rgba(124,196,255,0.20)');ctx.fillStyle=g1;ctx.fillRect(0,laneH-gz,CW,gz);
+  ctx.fillStyle='rgba(255,226,122,0.20)';ctx.fillRect(0,laneH-pz,CW,pz);
+  ctx.strokeStyle='rgba(124,196,255,.35)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,laneH-gz+.5);ctx.lineTo(CW,laneH-gz+.5);ctx.stroke();
+  ctx.font='700 9px system-ui';ctx.textAlign='left';ctx.fillStyle='rgba(190,225,255,.55)';ctx.fillText('PRESS WHEN IT TOUCHES THE LINE',6,laneH-gz-3);}
   ctx.fillStyle='#bfe3ff';ctx.fillRect(0,laneH-2,CW,3);
   keys();
   for(let i=fx.length-1;i>=0;i--){const f=fx[i],a=(t-f.t0)/(f.k==='ring'?.45:.9);if(a>=1){fx.splice(i,1);continue;}
@@ -1115,6 +1149,24 @@ function keys(){
     ctx.textAlign='center';ctx.font='600 '+fs+'px system-ui';ctx.fillStyle='rgba(30,40,70,.7)';ctx.fillText(nm(m,pcOf(m)===0),i*ww+ww/2,y0+KB-8);});
   for(let m=LO;m<=HI;m++)if(isBlack(m)){const x=keyX(m)-bw/2;ctx.fillStyle='#16203a';rr(x,y0-1,bw,bh,Math.min(5,bw/2));ctx.fill();hl(m,x,bw,bh);
     if(tg.has(m)||pressed.has(m)){ctx.fillStyle='rgba(255,255,255,.9)';ctx.font='700 '+Math.max(7,fs-1)+'px system-ui';ctx.textAlign='center';ctx.fillText(nm(m),x+bw/2,y0+bh-8);}}
+  /* a gem on the key itself: a ghost that fills as the note nears, solid when it is due, with a tick once played */
+  const pulse=0.5+0.5*Math.sin(now()*8);
+  for(const r of eng.recs){const n=r.n;if(r.status==='missed')continue;
+    const bl=isBlack(n.midi),cx=keyX(n.midi),kw=bl?bw:ww-2,tw=kw*0.72,th=bl?Math.min(bh*0.55,34):Math.min(KB*0.42,44),ty=bl?y0+bh*0.14:y0+KB*0.14;
+    const until=n.start-eng.pos,dueNow=eng.pos>=n.start&&eng.pos<(r._rel===undefined?n.end:r._rel);
+    let kind=null;
+    if(r.status==='pending'&&until>0&&until<=1.0)kind='soon';
+    else if(dueNow&&(r.status==='pending'||r.status==='hit'||eng.mode==='demo'))kind=r.status==='hit'?'done':'due';
+    if(!kind)continue;
+    const x=cx-tw/2;
+    if(kind==='soon'){const f=1-until/1.0;ctx.save();ctx.strokeStyle=col(n.midi,70,.35+.5*f);ctx.lineWidth=2;ctx.setLineDash([4,3]);rr(x,ty,tw,th,6);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle=col(n.midi,58,.18+.5*f);const fh=th*f;rr(x,ty+th-fh,tw,Math.max(2,fh),6);ctx.fill();ctx.restore();}
+    else{const waiting=kind==='due'&&r.status==='pending'&&eng.state==='learn';
+      ctx.save();if(!reduce&&kind==='due'){ctx.shadowColor=col(n.midi,70,1);ctx.shadowBlur=10+(waiting?8*pulse:0);}
+      ctx.fillStyle=kind==='done'?'rgba(84,224,138,.92)':col(n.midi,62,.95);rr(x,ty,tw,th,6);ctx.fill();ctx.shadowBlur=0;
+      ctx.lineWidth=2;ctx.strokeStyle=waiting?'rgba(255,255,255,'+(0.55+0.45*pulse)+')':'rgba(255,255,255,.9)';rr(x,ty,tw,th,6);ctx.stroke();ctx.restore();}
+    ctx.fillStyle=kind==='soon'?'rgba(30,40,70,.8)':'rgba(8,14,30,.92)';ctx.font='800 '+Math.max(9,fs)+'px system-ui';ctx.textAlign='center';
+    ctx.fillText(kind==='done'?'✓':nm(n.midi),cx,ty+th/2+fs*0.36);}
   ctx.fillStyle='rgba(8,14,30,.5)';ctx.fillRect(0,y0+KB-2,CW,2);
 }
 function loop(){draw();requestAnimationFrame(loop);}
