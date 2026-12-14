@@ -526,7 +526,7 @@ class Onset{
   }
 }
 class MicTracker{
-  constructor(o){o=o||{};this.gate=o.gate||0.01;this.tune=0;this.on=o.on||(()=>{});this.off=o.off||(()=>{});this.muted=false;this.reset();}
+  constructor(o){o=o||{};this.gate=o.gate||0.01;this.tune=0;this.expect=o.expect||null;this.on=o.on||(()=>{});this.off=o.off||(()=>{});this.muted=false;this.reset();}
   reset(){this.cur=null;this.pend=null;this.prev=0;this.hist=[];this.lastCand=null;this.rms=0;this.onset=new Onset();}
   newNote(m,t,r){return {midi:m,t0:t,peak:r,low:r,quiet:0};}
   tick(frame,sr,t){
@@ -536,7 +536,10 @@ class MicTracker{
     this.onset.push(frame,sr,t);const rise=this.onset.rise(t);
     this.hist.push(rms);if(this.hist.length>8)this.hist.shift();
     let cand=null;
-    if(rms>this.gate){const p=detectPitch(frame,sr);if(p&&p.conf>0.8){const m=69+12*Math.log2(p.f/440)-this.tune,r=Math.round(m);cand={midi:r,cents:(m-r)*100,f:p.f};}}
+    if(rms>this.gate){const p=detectPitch(frame,sr);if(p&&p.conf>0.8){const m=69+12*Math.log2(p.f/440)-this.tune;let r=Math.round(m);
+      /* a piano a little out of tune: if the pitch is closer to a note we are waiting for than the rounding says, take that note */
+      if(this.expect){let best=null,bd=9;for(const e of this.expect()){const d=Math.abs(m-e);if(d<bd){bd=d;best=e;}}if(best!=null&&bd<0.8&&best!==r&&bd<=Math.abs(m-r)+0.45)r=best;}
+      cand={midi:r,cents:(m-r)*100,f:p.f};}}
     this.lastCand=cand;
     const cur=this.cur;
     if(cur){
@@ -544,7 +547,7 @@ class MicTracker{
       if(rms<this.gate*0.7)cur.quiet++;else cur.quiet=0;
       if(cur.quiet>=2){this.cur=null;this.pend=null;cur.reason='quiet';this.off(cur.midi,t-0.04,cur);return;}
       const old=this.hist.length>=7?this.hist[this.hist.length-7]:0;
-      if(age>0.3&&old>0&&rms<0.35*old&&rms<0.5*cur.peak){this.cur=null;this.pend=null;cur.reason='damper';this.off(cur.midi,t-0.06,cur);return;}
+      if(age>0.3&&old>0&&rms<0.22*old&&rms<0.4*cur.peak){this.cur=null;this.pend=null;cur.reason='damper';this.off(cur.midi,t-0.06,cur);return;}
       if(age>0.12&&(!cand||cand.midi===cur.midi)&&(rms>cur.low*2&&rms>prev*1.25&&rms>0.4*cur.peak&&age>0.15||(rise.re>=2.2||rise.rh>=5.5)&&rms>this.gate*1.2)){
         cur.reason='next';this.off(cur.midi,t-0.02,cur);this.cur=this.newNote(cur.midi,t-0.02,rms);this.on(cur.midi,t-0.02,this.cur);return;}
       if(cand&&cand.midi!==cur.midi){
@@ -601,9 +604,9 @@ class PolyTracker{
   constructor(o){o=o||{};this.gate=o.gate||0.01;this.on=o.on||(()=>{});this.expect=o.expect||null;this.due=o.due||null;this.lo=o.lo||43;this.hi=o.hi||76;this.N=8192;this.muted=false;this.reset();}
   reset(){this.frames=[];this.rh=[];this.lastOn=-9;this.job=null;this.second=null;this.rms=0;this.last=[];this.lastT=-9;this.lastCand=null;this.onset=new Onset();this.recent=new Map();}
   /* score of one pitch: weighted energy at its first six partials (partials may be stretched a little on a real piano) */
-  scoreOf(D,sr,N,p){
-    const df=sr/N,kmax=D.length-3,f0=440*Math.pow(2,(p-69)/12);let s=0;
-    for(let h=1;h<=6;h++){const f=h*f0;if(f/df>kmax)break;const k=Math.round(f/df),w=Math.max(1,Math.round(f*0.022/df));let m=0;for(let i=k-w;i<=k+w;i++)if(i>=1&&i<=kmax&&D[i]>m)m=D[i];s+=HW[h-1]*m;}
+  scoreOf(D,sr,N,p,wide){
+    const df=sr/N,kmax=D.length-3,f0=440*Math.pow(2,(p-69)/12),wf=wide?0.034:0.022;let s=0;
+    for(let h=1;h<=6;h++){const f=h*f0;if(f/df>kmax)break;const k=Math.round(f/df),w=Math.max(1,Math.round(f*wf/df));let m=0;for(let i=k-w;i<=k+w;i++)if(i>=1&&i<=kmax&&D[i]>m)m=D[i];s+=HW[h-1]*m;}
     return s;
   }
   /* notes we expect to hear next: judge each one directly against the sound, instead of only guessing blind */
@@ -626,10 +629,10 @@ class PolyTracker{
         /* its partials sit on a lower note we already heard (octave, twelfth): accept when that lower note really is in what we expect to hear */
         s=this.scoreOf(D0,sr,N,e);ok=s>=floor*2;
       }else{
-        s=this.scoreOf(D,sr,N,e);
+        s=this.scoreOf(D,sr,N,e,true);
         /* partials count: need the fundamental or 2nd partial plus at least two more of the first four */
         const df=sr/N,kmax=D.length-3,f0=440*Math.pow(2,(e-69)/12);let hit=0,fund=0;const pk=[];
-        for(let h=1;h<=4;h++){const f=h*f0;if(f/df>kmax)break;const k=Math.round(f/df),w=Math.max(1,Math.round(f*0.022/df));let m=0;for(let i=k-w;i<=k+w;i++)if(i>=1&&i<=kmax&&D[i]>m)m=D[i];pk.push(m);}
+        for(let h=1;h<=4;h++){const f=h*f0;if(f/df>kmax)break;const k=Math.round(f/df),w=Math.max(1,Math.round(f*0.034/df));let m=0;for(let i=k-w;i<=k+w;i++)if(i>=1&&i<=kmax&&D[i]>m)m=D[i];pk.push(m);}
         const lim=Math.max(floor*0.16,top*0.018);
         pk.forEach((m,i)=>{if(m>lim){hit++;if(i<2)fund++;}});
         ok=s>=Math.max(floor*1.4,top*0.2)&&fund>=1&&hit>=Math.min(3,pk.length);
@@ -755,8 +758,8 @@ class Engine{
   }
   noteOff(m,t,decayed){const r=this.active[m];if(r){delete this.active[m];this.endHold(r,t,decayed);}}
   endHold(r,t,decayed){
-    let held=(t-r.onT)*this.bpm/60;if(decayed)held=Math.max(held,r.n.dur);r.held=held;r.ratio=held/r.n.dur;
-    if(this.mode!=='demo'&&r.n.dur>=1&&r.ratio<0.6&&held>=0.2)this.h.cue('Hold '+nm(r.n.midi)+' longer: it lasts '+fmtBeats(r.n.dur)+' and you held about '+fmtBeats(held)+'.','warn');
+    let held=(t-r.onT)*this.bpm/60+0.25;if(decayed)held=Math.max(held,r.n.dur);r.held=held;r.ratio=held/r.n.dur;
+    if(this.mode!=='demo'&&r.n.dur>=1.5&&r.ratio<0.45&&held>=0.4)this.h.cue('Hold '+nm(r.n.midi)+' longer: it lasts '+fmtBeats(r.n.dur)+' and you held about '+fmtBeats(held)+'.','warn');
   }
   finish(t){
     for(const k of Object.keys(this.active)){const r=this.active[k];delete this.active[k];this.endHold(r,t,true);}
@@ -775,7 +778,7 @@ function summarise(recs,mode){
   const meanErr=timed.length?timed.reduce((a,r)=>a+r.err,0)/timed.length:0;
   const within=timed.length?timed.filter(r=>Math.abs(r.err)<=0.28).length/timed.length:0;
   const longs=recs.filter(r=>r.n.dur>=1&&r.ratio!=null);
-  const holdOK=longs.length?longs.filter(r=>r.ratio>=0.7).length/longs.length:1;
+  const holdOK=longs.length?longs.filter(r=>r.ratio>=0.5).length/longs.length:1;
   const overall=learn?0.55*accuracy+0.45*holdOK:0.55*accuracy+0.25*within+0.2*holdOK;
   const stars=overall>=0.85?3:overall>=0.65?2:overall>=0.35?1:0;
   const lines=[];
@@ -787,7 +790,7 @@ function summarise(recs,mode){
     else if(meanErr>0.12)lines.push('You tend to land a little late. Press as the gem touches the line.');
     else lines.push('Your timing is steady.');
   }
-  const shorts=longs.filter(r=>r.ratio<0.6).slice(0,3);
+  const shorts=longs.filter(r=>r.ratio<0.45).slice(0,3);
   if(shorts.length)lines.push('Long notes let go early: '+shorts.map(r=>nm(r.n.midi)+' ('+where(r.n)+')').join('; ')+'.');
   const bad=recs.filter(r=>r.status==='missed'||r.wrongs.length).slice(0,3);
   bad.forEach(r=>{lines.push(r.wrongs.length?nm(r.n.midi)+' in '+where(r.n)+': you played '+nm(r.wrongs[0])+' instead.':'Missed '+nm(r.n.midi)+' in '+where(r.n)+'.');});
@@ -874,7 +877,7 @@ function inputOff(m,t,decayed){pressed.delete(m);if(eng.running)eng.noteOff(m,t,
 
 /* microphone */
 const mic={stream:null,an:null,buf:null,timer:0,floor:0.004};
-const tracker=new MicTracker({gate:0.012,on:(m,t)=>{inputOn(m,t-0.03,'mic');},off:(m,t,i)=>{inputOff(m,t,!!(i&&i.reason==='quiet'));}});
+const tracker=new MicTracker({gate:0.012,expect:()=>eng.running&&eng.state!=='demo'?eng.expected():[],on:(m,t)=>{inputOn(m,t-0.03,'mic');},off:(m,t,i)=>{inputOff(m,t,!!(i&&i.reason==='quiet'));}});
 const poly=new PolyTracker({gate:0.012,expect:()=>eng.running&&eng.state!=='demo'?eng.expected():[],due:()=>eng.running&&eng.state!=='demo'?eng.pendingDue().map(r=>r.n.midi):[],on:(list,t)=>{
   const exp=eng.expected(),top=list[0].s;
   for(const c of list){
