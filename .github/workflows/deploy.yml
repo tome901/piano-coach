@@ -1,0 +1,52 @@
+# Deploys the piano app to its own Firebase Hosting site when you press "Run workflow"
+# (GitHub -> Actions -> Deploy). Nothing deploys on its own.
+# Needs one repository secret: FIREBASE_SERVICE_ACCOUNT (the JSON key of a Hosting-only service account).
+# Setup steps: SETUP.md.
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+concurrency: deploy
+permissions:
+  contents: read
+
+env:
+  PROJECT: pianocoach-96d69
+  SITE_URL: https://pianocoach-96d69.web.app
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check the app file is there
+        run: test -s public/index.html && grep -q "Piano Coach" public/index.html
+
+      - name: Sign in to Google Cloud as the deploy account
+        env:
+          KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          test -n "$KEY" || { echo "::error::The FIREBASE_SERVICE_ACCOUNT secret is missing"; exit 1; }
+          printf '%s' "$KEY" > "$RUNNER_TEMP/deploy-key.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/deploy-key.json" >> "$GITHUB_ENV"
+
+      - name: Deploy
+        run: npx --yes firebase-tools@15 deploy --only hosting --project "$PROJECT" --non-interactive
+
+      - name: Check the live page
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$SITE_URL/" | grep -q "Piano Coach"; then echo "Live at $SITE_URL" >> "$GITHUB_STEP_SUMMARY"; echo "Live at $SITE_URL"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::Deployed, but $SITE_URL did not return the app"; exit 1
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/deploy-key.json"
