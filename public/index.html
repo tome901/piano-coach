@@ -782,7 +782,7 @@ function inputOn(m,t,src){
   const res=eng.running?eng.noteOn(m,t):'ignored';
   pressed.set(m,res==='hit'?'ok':res==='wrong'?'bad':'free');
   if(src==='poly')setTimeout(()=>{if(pressed.get(m)!=null)pressed.delete(m);},420);
-  if(src==='tap'||src==='kbd'||src==='midi'){if(eng.state!=='demo'){const v=voice(m,ctxAudio().currentTime);taps.set(m,v);}}
+  if(src==='tap'||src==='kbd'||src==='midi'){if(eng.state!=='demo'&&S.input!=='mic'){const v=voice(m,ctxAudio().currentTime);taps.set(m,v);}}
   if(src==='mic'&&res==='hit'&&tracker.lastCand){tuneVotes.push(tracker.lastCand.cents);if(tuneVotes.length>=4){const s=tuneVotes.slice().sort((a,b)=>a-b),med=s[s.length>>1];tracker.tune=Math.max(-0.35,Math.min(0.35,tracker.tune+med/100*0.5));tuneVotes.length=0;}}
   return res;
 }
@@ -841,7 +841,7 @@ function keyAt(x,y){
   const i=Math.floor(x/ww);return i>=0&&i<whites.length?whites[i]:null;
 }
 const ptr=new Map();
-cv.addEventListener('pointerdown',e=>{if(S.input==='mic')return;const r=cv.getBoundingClientRect(),m=keyAt(e.clientX-r.left,e.clientY-r.top);if(m==null)return;ctxAudio();cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,m);inputOn(m,now(),'tap');e.preventDefault();});
+cv.addEventListener('pointerdown',e=>{const r=cv.getBoundingClientRect(),m=keyAt(e.clientX-r.left,e.clientY-r.top);if(m==null)return;ctxAudio();cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,m);inputOn(m,now(),'tap');e.preventDefault();});
 const upP=e=>{const m=ptr.get(e.pointerId);if(m!=null){ptr.delete(e.pointerId);inputOff(m,now());}};
 cv.addEventListener('pointerup',upP);cv.addEventListener('pointercancel',upP);
 const KOFF={a:0,w:1,s:2,e:3,d:4,f:5,t:6,g:7,y:8,h:9,u:10,j:11,k:12,o:13,l:14,p:15,';':16};
@@ -849,11 +849,11 @@ let KBASE=60;const kmapOf=k=>KOFF[k]==null?null:KBASE+KOFF[k];
 const kdown=new Set();
 addEventListener('keydown',e=>{if(e.repeat||e.metaKey||e.ctrlKey||e.altKey)return;const tg=e.target&&e.target.tagName;if(tg==='INPUT'&&e.target.type!=='range')return;
   if(e.code==='Space'&&tg!=='BUTTON'){e.preventDefault();toggleRun();return;}
-  const m=kmapOf(e.key.toLowerCase());if(m==null||S.input==='mic'||kdown.has(m))return;kdown.add(m);inputOn(m,now(),'kbd');});
+  const m=kmapOf(e.key.toLowerCase());if(m==null||kdown.has(m))return;kdown.add(m);inputOn(m,now(),'kbd');});
 addEventListener('keyup',e=>{const m=kmapOf(e.key.toLowerCase());if(m!=null&&kdown.has(m)){kdown.delete(m);inputOff(m,now());}});
 async function tryMidi(){
   try{if(!navigator.requestMIDIAccess)return;const a=await navigator.requestMIDIAccess();
-    const hook=()=>{for(const i of a.inputs.values())i.onmidimessage=ev=>{const [s,d1,d2]=ev.data,c=s&0xf0;if(S.input==='mic')return;if(c===0x90&&d2>0)inputOn(d1,now(),'midi');else if(c===0x80||(c===0x90&&d2===0))inputOff(d1,now());};};
+    const hook=()=>{for(const i of a.inputs.values())i.onmidimessage=ev=>{const [s,d1,d2]=ev.data,c=s&0xf0;if(c===0x90&&d2>0)inputOn(d1,now(),'midi');else if(c===0x80||(c===0x90&&d2===0))inputOff(d1,now());};};
     hook();a.onstatechange=hook;
   }catch(e){}
 }
