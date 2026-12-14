@@ -572,29 +572,74 @@ function transcribe(D,sr,N,lo,hi,maxN,floor){
   return out;
 }
 class PolyTracker{
-  constructor(o){o=o||{};this.gate=o.gate||0.01;this.on=o.on||(()=>{});this.lo=o.lo||43;this.hi=o.hi||76;this.N=8192;this.muted=false;this.reset();}
-  reset(){this.frames=[];this.rh=[];this.lastOn=-9;this.job=null;this.rms=0;this.last=[];this.lastT=-9;this.lastCand=null;}
-  analyse(after,before,sr){
-    const N=this.N,A=magSpec(after,N),B=magSpec(before,N),D=new Float64Array(A.length);
-    for(let i=0;i<D.length;i++){const d=A[i]-B[i];D[i]=d>0?d:0;}
+  constructor(o){o=o||{};this.gate=o.gate||0.01;this.on=o.on||(()=>{});this.expect=o.expect||null;this.lo=o.lo||43;this.hi=o.hi||76;this.N=8192;this.muted=false;this.reset();}
+  reset(){this.frames=[];this.rh=[];this.lastOn=-9;this.job=null;this.second=null;this.rms=0;this.last=[];this.lastT=-9;this.lastCand=null;}
+  /* score of one pitch: weighted energy at its first six partials (partials may be stretched a little on a real piano) */
+  scoreOf(D,sr,N,p){
+    const df=sr/N,kmax=D.length-3,f0=440*Math.pow(2,(p-69)/12);let s=0;
+    for(let h=1;h<=6;h++){const f=h*f0;if(f/df>kmax)break;const k=Math.round(f/df),w=Math.max(1,Math.round(f*0.022/df));let m=0;for(let i=k-w;i<=k+w;i++)if(i>=1&&i<=kmax&&D[i]>m)m=D[i];s+=HW[h-1]*m;}
+    return s;
+  }
+  /* notes we expect to hear next: judge each one directly against the sound, instead of only guessing blind */
+  guided(D0,D,sr,N,found,floor){
+    const exp=(this.expect?this.expect():[]).filter((m,i,a)=>a.indexOf(m)===i&&m>=this.lo-2&&m<=this.hi+2);
+    const out=[];if(!exp.length)return out;
+    const have=found.slice(),top=Math.max(floor,...found.map(f=>f.s));
+    const lowestFirst=exp.slice().sort((a,b)=>a-b);
+    for(const e of lowestFirst){
+      if(have.some(f=>f.midi===e))continue;
+      const rel=have.find(f=>{const d=e-f.midi;return d===12;});
+      let s,ok;
+      if(rel){
+        /* its partials sit on a lower note we already heard (octave, twelfth): accept when that lower note really is in what we expect to hear */
+        s=this.scoreOf(D0,sr,N,e);ok=s>=floor*2;
+      }else{
+        s=this.scoreOf(D,sr,N,e);
+        /* partials count: need the fundamental or 2nd partial plus at least two more of the first four */
+        const df=sr/N,kmax=D.length-3,f0=440*Math.pow(2,(e-69)/12);let hit=0,fund=0;const pk=[];
+        for(let h=1;h<=4;h++){const f=h*f0;if(f/df>kmax)break;const k=Math.round(f/df),w=Math.max(1,Math.round(f*0.022/df));let m=0;for(let i=k-w;i<=k+w;i++)if(i>=1&&i<=kmax&&D[i]>m)m=D[i];pk.push(m);}
+        const lim=Math.max(floor*0.16,top*0.018);
+        pk.forEach((m,i)=>{if(m>lim){hit++;if(i<2)fund++;}});
+        ok=s>=Math.max(floor*1.4,top*0.2)&&fund>=1&&hit>=Math.min(3,pk.length);
+      }
+      if(ok){out.push({midi:e,s:s,guided:true});have.push({midi:e,s:s});}
+    }
+    return out;
+  }
+  analyse(after,before,sr,second){
+    const N=this.N,A=magSpec(after,N),B=magSpec(before,N),D0=new Float64Array(A.length),D=new Float64Array(A.length);
+    for(let i=0;i<D0.length;i++){const d=A[i]-B[i];D0[i]=d>0?d:0;D[i]=D0[i];}
     const floor=this.gate*N*0.12;
-    return transcribe(D,sr,N,this.lo,this.hi,4,floor);
+    const res=second?[]:transcribe(D,sr,N,this.lo,this.hi,4,floor);
+    if(second){for(const f of second.found){const f0=440*Math.pow(2,(f-69)/12);const df=sr/N;for(let h=1;h<=8;h++){const k=Math.round(h*f0/df),w=Math.max(1,Math.round(h*f0*0.022/df));for(let i=k-w;i<=k+w;i++)if(i>=1&&i<D.length-3)D[i]*=0.12;}}}
+    const extra=this.expect?this.guided(D0,D,sr,N,second?second.found.map(m=>({midi:m,s:floor*3})):res,floor):[];
+    return res.concat(extra);
   }
   tick(frame,sr,t){
     if(this.muted){this.reset();return;}
     const n=frame.length,L=Math.min(1024,n);let s=0;for(let i=n-L;i<n;i++)s+=frame[i]*frame[i];
     const rms=Math.sqrt(s/L);this.rms=rms;
-    this.frames.push(Float32Array.from(frame.subarray(Math.max(0,n-this.N))));if(this.frames.length>6)this.frames.shift();
+    this.frames.push(Float32Array.from(frame.subarray(Math.max(0,n-this.N))));if(this.frames.length>10)this.frames.shift();
     this.rh.push(rms);if(this.rh.length>8)this.rh.shift();
     if(this.rh.length>=5&&!this.job){
       const base=Math.min(...this.rh.slice(-5,-1));
       if(rms>this.gate*1.5&&rms>1.6*Math.max(base,this.gate*0.5)&&t-this.lastOn>0.12){
-        this.lastOn=t;this.job={tOn:t-0.02,before:this.frames[Math.max(0,this.frames.length-4)]};
+        this.lastOn=t;this.second=null;this.job={tOn:t-0.02,before:this.frames[Math.max(0,this.frames.length-4)]};
       }
     }
     if(this.job&&t-this.job.tOn>=0.16){
       const res=this.analyse(Float32Array.from(frame.subarray(Math.max(0,n-this.N))),this.job.before,sr),tOn=this.job.tOn;
-      this.job=null;this.last=res;this.lastT=t;if(res.length)this.on(res,tOn);
+      const before=this.job.before;this.job=null;this.last=res;this.lastT=t;
+      if(this.expect)this.second={tOn,before,found:res.map(r=>r.midi),at:tOn+0.42};
+      if(res.length)this.on(res,tOn);
+    }
+    /* a late hand or a weak bass note: look once more shortly after, but only for notes we expect and have not heard yet */
+    if(this.second&&!this.job&&t>=this.second.at){
+      const sec=this.second;this.second=null;
+      if(this.lastOn<=sec.tOn+0.03){
+        const res=this.analyse(Float32Array.from(frame.subarray(Math.max(0,n-this.N))),sec.before,sr,sec);
+        if(res.length){this.last=this.last.concat(res);this.lastT=t;this.on(res,sec.tOn+0.02);}
+      }
     }
   }
 }
@@ -791,7 +836,7 @@ function inputOff(m,t,decayed){pressed.delete(m);if(eng.running)eng.noteOff(m,t,
 /* microphone */
 const mic={stream:null,an:null,buf:null,timer:0,floor:0.004};
 const tracker=new MicTracker({gate:0.012,on:(m,t)=>{inputOn(m,t-0.03,'mic');},off:(m,t,i)=>{inputOff(m,t,!!(i&&i.reason==='quiet'));}});
-const poly=new PolyTracker({gate:0.012,on:(list,t)=>{
+const poly=new PolyTracker({gate:0.012,expect:()=>eng.running&&eng.state!=='demo'?eng.expected():[],on:(list,t)=>{
   const exp=eng.expected(),top=list[0].s;
   for(const c of list){
     const wanted=exp.some(e=>e===c.midi||(Math.abs(e-c.midi)===12&&Math.min(e,c.midi)<=57));
@@ -808,7 +853,7 @@ async function enableMic(){
     let sum=0,n=0;const t0=now();
     await new Promise(res=>{const id=setInterval(()=>{mic.an.getFloatTimeDomainData(mic.buf);let s=0;for(let i=7168;i<8192;i++)s+=mic.buf[i]*mic.buf[i];sum+=Math.sqrt(s/1024);n++;if(now()-t0>0.6){clearInterval(id);res();}},30);});
     mic.floor=sum/Math.max(1,n);tracker.gate=poly.gate=sensToGate();
-    S.input='mic';S.micOK=true;eng.flex=true;
+    S.input='mic';S.micOK=true;eng.flex=true;updateWake();
     clearInterval(mic.timer);mic.timer=setInterval(micTick,20);
     $('#micChip').textContent=usePoly()?'Listening (chords, beta)':'Listening';$('#micChip').classList.add('on');$('#micBtn').textContent='Stop listening';
   }catch(e){
@@ -821,7 +866,7 @@ async function enableMic(){
 function disableMic(){
   clearInterval(mic.timer);tracker.reset();poly.reset();if(mic.stream){mic.stream.getTracks().forEach(t=>t.stop());mic.stream=null;}
   for(const m of [...pressed.keys()])inputOff(m,now());
-  S.input='tap';S.micOK=false;eng.flex=false;$('#micChip').textContent='Mic off';$('#micChip').classList.remove('on');$('#micBtn').textContent='Use microphone';$('#hearTxt').textContent='Not listening';$('#lvl').style.width='0';
+  S.input='tap';S.micOK=false;eng.flex=false;updateWake();$('#micChip').textContent='Mic off';$('#micChip').classList.remove('on');$('#micBtn').textContent='Use microphone';$('#hearTxt').textContent='Not listening';$('#lvl').style.width='0';
 }
 function micTick(){
   if(!mic.an)return;
@@ -900,9 +945,21 @@ function showSummary(sm){
 let demoVoices=[];
 function setRunUI(running){
   const b=$('#goBtn');b.textContent=running?'Stop':'Start';b.className='btn '+(running?'stop':'go');
-  $('#hearBtn').disabled=running;$('#bpm').disabled=running;
+  $('#hearBtn').disabled=running;$('#bpm').disabled=running;updateWake();
   for(const id of ['#modeSeg','#handSeg']){$(id).style.pointerEvents=running?'none':'';$(id).style.opacity=running?.6:1;}
 }
+/* keep the screen awake while practising or listening */
+let wakeSentinel=null;
+function wantAwake(){return !!(eng.running||S.micOK);}
+async function updateWake(){
+  try{
+    if(!('wakeLock' in navigator))return;
+    if(wantAwake()&&document.visibilityState==='visible'){
+      if(!wakeSentinel){wakeSentinel=await navigator.wakeLock.request('screen');wakeSentinel.addEventListener('release',()=>{wakeSentinel=null;});}
+    }else if(wakeSentinel){const w=wakeSentinel;wakeSentinel=null;await w.release();}
+  }catch(e){wakeSentinel=null;}
+}
+document.addEventListener('visibilitychange',updateWake);
 function startRun(){
   ctxAudio();$('#sum').hidden=true;prep();history.length=0;$('#hist').innerHTML='';
   tracker.reset();poly.reset();
