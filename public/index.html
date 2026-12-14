@@ -121,6 +121,8 @@ details input[type=range]{flex:1;accent-color:var(--ice)}
   <p><b>Hands.</b> Right hand is the tune. Left hand is the bass line of the hymn harmony (the lowest voice). Both hands together is the classic “tune on top, bass underneath” way to play a hymn. On a phone, both hands uses 20 narrow keys, so turning the phone sideways helps.</p>
   <p>Without a microphone you can tap the on-screen keys, use a computer keyboard (A S D F G H J K L ; = white keys from middle C, W E T Y U O P = black keys) or connect a USB/Bluetooth MIDI piano.</p>
   <label>Mic sensitivity <input type="range" id="sens" min="1" max="10" value="5"></label>
+  <p><button id="micCheck" class="btn" style="padding:6px 12px;font-size:13px">Check my microphone</button> <span id="micCheckTxt" style="color:var(--mut);font-size:13px"></span></p>
+
   <label><input type="checkbox" id="hintsChk" checked> Show a plain-English hint for where each key is</label>
   <p style="margin-top:14px"><b>Listening log</b> <button id="dlogCopy" class="btn" style="padding:4px 10px;font-size:12px">Copy</button><br><span style="color:var(--mut)">What the microphone heard against what the app expected. Handy if a note is not recognised.</span></p>
   <pre id="dlog" style="white-space:pre-wrap;font-size:11px;background:rgba(255,255,255,.04);border-radius:8px;padding:8px;min-height:2em;overflow:auto;max-height:180px;margin:0 0 10px"></pre>
@@ -851,6 +853,36 @@ const poly=new PolyTracker({gate:0.012,expect:()=>eng.running&&eng.state!=='demo
   }
 }});
 const sensToGate=()=>Math.max(0.0025,mic.floor*2.6)*Math.pow(2,(5-(+$('#sens').value))/2.2);
+/* mic check: listen for a few seconds while you play a chord at your normal volume, then say whether it is too quiet or too loud and set the sensitivity */
+let checking=false;
+async function micCheck(){
+  const out=$('#micCheckTxt');if(checking)return;checking=true;$('#micCheck').disabled=true;
+  try{
+    if(!S.micOK){out.textContent='Starting the microphone…';await enableMic();}
+    if(!S.micOK){out.textContent='The microphone could not start.';return;}
+    const wasRunning=eng.running;
+    let maxRms=0,peak=0,n=0;const floor=mic.floor||0.0005,t0=now();
+    out.textContent='Play a chord at your normal volume, a few times…';
+    await new Promise(res=>{const id=setInterval(()=>{
+      mic.an.getFloatTimeDomainData(mic.buf);let s=0,pk=0;const L=mic.buf.length;
+      for(let i=L-2048;i<L;i++){const v=mic.buf[i];s+=v*v;}
+      for(let i=0;i<L;i++){const v=Math.abs(mic.buf[i]);if(v>pk)pk=v;}
+      const rms=Math.sqrt(s/2048);if(rms>maxRms)maxRms=rms;if(pk>peak)peak=pk;n++;
+      const left=Math.max(0,Math.ceil(8-(now()-t0)));out.textContent='Play a chord at your normal volume, a few times… '+left+'s';
+      if(now()-t0>8){clearInterval(id);res();}},40);});
+    const ratio=maxRms/Math.max(floor,1e-5);
+    let msg,sens=+$('#sens').value;
+    if(peak>=0.97){msg='Too loud: the sound is distorting, which confuses chords. Move the tablet 20–30 cm further from the piano and try again.';}
+    else if(maxRms<0.004||ratio<8){msg='Too quiet or too much background noise. Move the tablet closer (about 30–60 cm from the piano is a good start), switch off fans or the TV, then try again.';sens=Math.min(10,sens+2);}
+    else{
+      const base=Math.max(0.0025,floor*2.6),want=Math.max(base*0.5,Math.min(base*8,maxRms*0.1));
+      sens=Math.max(1,Math.min(10,Math.round(5-2.2*Math.log2(want/base))));
+      msg='Good level (about '+Math.round(ratio)+'× louder than the room). Sensitivity set to '+sens+'.';
+    }
+    $('#sens').value=sens;out.textContent=msg;
+  }catch(e){out.textContent='The check could not run.';}
+  finally{checking=false;$('#micCheck').disabled=false;}
+}
 async function enableMic(){
   const note=$('#micNote');note.hidden=true;
   try{
@@ -995,6 +1027,7 @@ function buildChips(){
     const b=document.createElement('button');b.setAttribute('aria-pressed',String(i===S.phrase));b.innerHTML='<small>'+'★'.repeat(best)+'</small>'+p.label;b.onclick=()=>choosePhrase(i);host.appendChild(b);});
 }
 $('#goBtn').onclick=toggleRun;
+$('#micCheck').onclick=micCheck;
 $('#dlogCopy').onclick=()=>{const t=dlog.join('\n');try{navigator.clipboard.writeText(t);$('#dlogCopy').textContent='Copied';setTimeout(()=>$('#dlogCopy').textContent='Copy',1500);}catch(e){}};
 $('#hearBtn').onclick=hear;
 $('#micBtn').onclick=()=>{S.micOK?disableMic():enableMic();};
