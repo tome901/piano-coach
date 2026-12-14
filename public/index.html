@@ -869,7 +869,7 @@ function inputOn(m,t,src){
   if(src==='mic'||src==='poly')logEv(src+' heard '+nm(m,true)+' → '+res+'   [expecting '+(eng.running?eng.expected().map(x=>nm(x,true)).join(' '):'-')+']');
   pressed.set(m,res==='hit'?'ok':res==='wrong'?'bad':'free');
   if(src==='poly')setTimeout(()=>{if(pressed.get(m)!=null)pressed.delete(m);},420);
-  if(src==='tap'||src==='kbd'||src==='midi'){if(eng.state!=='demo'&&S.input!=='mic'){const v=voice(m,ctxAudio().currentTime);taps.set(m,v);}}
+  if(src==='tap'||src==='kbd'){if(eng.state!=='demo'&&S.input!=='mic'){const v=voice(m,ctxAudio().currentTime);taps.set(m,v);}}
   if(src==='mic'&&res==='hit'&&tracker.lastCand){tuneVotes.push(tracker.lastCand.cents);if(tuneVotes.length>=4){const s=tuneVotes.slice().sort((a,b)=>a-b),med=s[s.length>>1];tracker.tune=Math.max(-0.35,Math.min(0.35,tracker.tune+med/100*0.5));tuneVotes.length=0;}}
   return res;
 }
@@ -938,7 +938,7 @@ async function enableMic(){
 function disableMic(){
   clearInterval(mic.timer);tracker.reset();poly.reset();if(mic.stream){mic.stream.getTracks().forEach(t=>t.stop());mic.stream=null;}
   for(const m of [...pressed.keys()])inputOff(m,now());
-  S.input='tap';S.micOK=false;eng.flex=false;updateWake();$('#micChip').textContent='Mic off';$('#micChip').classList.remove('on');$('#micBtn').textContent='Use microphone';$('#hearTxt').textContent='Not listening';$('#lvl').style.width='0';
+  S.input='tap';S.micOK=false;eng.flex=false;updateWake();$('#micChip').textContent='Mic off';$('#micChip').classList.remove('on');if(midiChipFn)midiChipFn();$('#micBtn').textContent='Use microphone';$('#hearTxt').textContent='Not listening';$('#lvl').style.width='0';
 }
 function micTick(){
   if(!mic.an)return;
@@ -968,10 +968,12 @@ addEventListener('keydown',e=>{if(e.repeat||e.metaKey||e.ctrlKey||e.altKey)retur
   if(e.code==='Space'&&tg!=='BUTTON'){e.preventDefault();toggleRun();return;}
   const m=kmapOf(e.key.toLowerCase());if(m==null||kdown.has(m))return;kdown.add(m);inputOn(m,now(),'kbd');});
 addEventListener('keyup',e=>{const m=kmapOf(e.key.toLowerCase());if(m!=null&&kdown.has(m)){kdown.delete(m);inputOff(m,now());}});
+let midiChipFn=null;
 async function tryMidi(){
   try{if(!navigator.requestMIDIAccess)return;const a=await navigator.requestMIDIAccess();
     const hook=()=>{for(const i of a.inputs.values())i.onmidimessage=ev=>{const [s,d1,d2]=ev.data,c=s&0xf0;if(c===0x90&&d2>0)inputOn(d1,now(),'midi');else if(c===0x80||(c===0x90&&d2===0))inputOff(d1,now());};};
-    hook();a.onstatechange=hook;
+    const chip=()=>{const names=[...a.inputs.values()].filter(i=>i.state!=='disconnected').map(i=>i.name);S.midiName=names[0]||null;if(!S.micOK){const c=$('#micChip');c.textContent=S.midiName?'Piano connected (MIDI)':'Mic off';c.classList.toggle('on',!!S.midiName);}};
+    midiChipFn=chip;hook();chip();a.onstatechange=()=>{hook();chip();};
   }catch(e){}
 }
 
