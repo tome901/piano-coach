@@ -138,7 +138,7 @@ body.lesson{overflow:hidden}
   <button class="btn go" id="goBtn">Start</button>
   <div class="seg wide" id="handSeg" aria-label="Which hand"><button data-h="R" aria-pressed="true">Right hand</button><button data-h="L" aria-pressed="false">Left hand</button><button data-h="B" aria-pressed="false">Both hands</button></div>
   <div class="tempo"><span>Tempo</span><input type="range" id="bpm" min="30" max="100" step="2" value="54"><b id="bpmV">54 bpm</b></div>
-  <div class="opts"><label><input type="checkbox" id="metroChk"> Metronome click</label><label><input type="checkbox" id="autoChk" checked> Auto tempo helper</label></div>
+  <div class="opts"><label><input type="checkbox" id="metroChk"> Metronome click</label><label><input type="checkbox" id="autoChk" checked> Auto tempo helper</label><label><input type="checkbox" id="assistChk" checked> Chord assist (both hands)</label></div>
   <button class="btn" id="hearBtn">Hear it</button>
   <button class="btn" id="micBtn">Use microphone</button>
 </div>
@@ -736,7 +736,7 @@ class PolyTracker{
 
 /* ---------- practice engine (no DOM) ---------- */
 class Engine{
-  constructor(hooks){this.h=Object.assign({cue(){},hit(){},wrong(){},miss(){},finish(){}},hooks||{});this.mode='learn';this.bpm=54;this.bpb=4;this.flex=false;this.lat=0.06;this.reset();this.recs=[];this.startBeat=0;this.endBeat=0;}
+  constructor(hooks){this.h=Object.assign({cue(){},hit(){},wrong(){},miss(){},finish(){}},hooks||{});this.mode='learn';this.bpm=54;this.bpb=4;this.flex=false;this.assist=false;this.lat=0.06;this.reset();this.recs=[];this.startBeat=0;this.endBeat=0;}
   reset(){this.state='idle';this.pos=0;this.combo=0;this.bestCombo=0;this.score=0;this.active={};this.summary=null;this.lastT=null;}
   prepare(mode,notes,bpm){
     this.mode=mode;this.bpm=bpm;this.reset();this.recs=[];
@@ -759,9 +759,24 @@ class Engine{
   get running(){return this.state==='learn'||this.state==='countin'||this.state==='play'||this.state==='demo';}
   expected(){const o=[];for(const r of this.recs)if(r.status==='pending'&&r.n.start<=this.pos+1.2&&r.n.start>=this.pos-0.8)o.push(r.n.midi);return o;}
   pendingDue(){const first=this.recs.find(r=>r.status==='pending');if(!first)return [];return this.recs.filter(r=>r.status==='pending'&&r.n.start<=first.n.start+0.001);}
+  /* chord assist: a chord counts when at least half of its notes were heard, because the microphone often misses a bass or inner note */
+  group(r){return this.recs.filter(x=>Math.abs(x.n.start-r.n.start)<0.001);}
+  groupOK(r){const g=this.group(r);return g.length>=2&&g.filter(x=>x.status==='hit'&&!x.assumed).length>=Math.ceil(g.length/2);}
+  credit(r,t0){r.status='hit';r.hit=true;r.assumed=true;r.onT=t0;r.rating='assumed';}
+  assistLearn(t){
+    const seen=new Set();
+    for(const r of this.recs){
+      if(r.status!=='pending'||seen.has(r.n.start))continue;seen.add(r.n.start);
+      if(!this.groupOK(r))continue;
+      const first=Math.min(...this.group(r).filter(x=>x.status==='hit'&&!x.assumed).map(x=>x.onT));
+      if(t-first<0.8)continue;
+      for(const x of this.group(r))if(x.status==='pending')this.credit(x,first);
+    }
+  }
   update(t){
     const dt=this.lastT==null?0:Math.min(0.1,Math.max(0,t-this.lastT));this.lastT=t;
     if(this.state==='learn'){
+      if(this.assist)this.assistLearn(t);
       let np=this.pos+dt*this.bpm/60;const first=this.recs.find(r=>r.status==='pending');
       if(first&&np>first.n.start)np=Math.max(this.pos,first.n.start);
       this.pos=np;
@@ -774,6 +789,7 @@ class Engine{
       if(this.mode!=='demo'){
         const slack=this.lat*this.bpm/60;
         for(const r of this.recs)if(r.status==='pending'&&this.pos>r.n.start+this.win(r)+slack){
+          if(this.assist&&this.groupOK(r)){this.credit(r,t);continue;}
           r.status='missed';this.combo=0;this.h.miss(r);this.h.cue('Missed '+nm(r.n.midi)+' in '+where(r.n)+'.','warn');}
       }
       if(this.pos>this.endBeat+0.5)this.finish(t);
@@ -849,8 +865,10 @@ function summarise(recs,mode){
   if(shorts.length)lines.push('Long notes let go early: '+shorts.map(r=>nm(r.n.midi)+' ('+where(r.n)+')').join('; ')+'.');
   const bad=recs.filter(r=>r.status==='missed'||r.wrongs.length).slice(0,3);
   bad.forEach(r=>{lines.push(r.wrongs.length?nm(r.n.midi)+' in '+where(r.n)+': you played '+nm(r.wrongs[0])+' instead.':'Missed '+nm(r.n.midi)+' in '+where(r.n)+'.');});
-  if(!bad.length&&!shorts.length&&accuracy===1)lines.push('Clean run. Try a faster tempo or the next section.');
-  return {total,hits:hits.length,accuracy,meanErr,within,holdOK,overall,stars,lines};
+  const ass=recs.filter(r=>r.assumed);
+  if(ass.length){const c={};ass.forEach(r=>{const k=nm(r.n.midi,true);c[k]=(c[k]||0)+1;});lines.push('Credited without being heard (chord assist): '+Object.entries(c).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>k+(v>1?' ×'+v:'')).join(', ')+'. The microphone struggles with these.');}
+  if(!bad.length&&!shorts.length&&!ass.length&&accuracy===1)lines.push('Clean run. Try a faster tempo or the next section.');
+  return {assumed:ass.length,total,hits:hits.length,accuracy,meanErr,within,holdOK,overall,stars,lines};
 }
 
 return {NAMES,isBlack,nm,pcOf,whiteIdx,WMAP,SONGS,compile,setSong,parseSong,parseMidi,midiToSong,midiTracks,defaultAssign,defToText,phraseNotes,phraseHandTips,rangeFor,landmark,fmtBeats,fmtBeat,where,describeMiss,decimate,yin,detectPitch,MicTracker,PolyTracker,transcribe,magSpec,fft,Engine,summarise,
@@ -913,7 +931,7 @@ function setRange(){const r=rangeFor(S.hands);LO=r[0];HI=r[1];KBASE=12*Math.roun
 function prep(){
   setRange();
   eng.prepare(S.mode,phraseNotes(S.phrase,S.hands,S.drill),S.bpm);
-  eng.flex=S.micOK;eng.lat=usePoly()?0.2:0.07;eng.bpb=song().bpb;poly.lo=Math.max(36,LO-2);poly.hi=Math.min(88,HI+2);
+  eng.flex=S.micOK;eng.assist=S.assist&&S.micOK&&usePoly();eng.lat=usePoly()?0.2:0.07;eng.bpb=song().bpb;poly.lo=Math.max(36,LO-2);poly.hi=Math.min(88,HI+2);
   updateNext();
 }
 
@@ -1080,9 +1098,11 @@ function showSummary(sm){
 /* ---------- metronome, auto tempo, wrong notes ---------- */
 S.metro=lsGet('ibm.metro')==='1';S.auto=lsGet('ibm.auto')!=='0';
 let nextBeat=null,lastBeatIdx=null,liveWin=[],liveAdj=0,lastAdj=-99,runSlowed=false,autoNote=null;
-function syncOpts(){$('#metroChk').checked=S.metro;$('#autoChk').checked=S.auto;$('#lessonM').classList.toggle('on',S.metro);}
+S.assist=lsGet('ibm.assist')!=='0';
+function syncOpts(){$('#assistChk').checked=S.assist;$('#metroChk').checked=S.metro;$('#autoChk').checked=S.auto;$('#lessonM').classList.toggle('on',S.metro);}
 syncOpts();
 $('#metroChk').onchange=e=>{S.metro=e.target.checked;lsSet('ibm.metro',S.metro?'1':'0');syncOpts();};
+$('#assistChk').onchange=e=>{S.assist=e.target.checked;lsSet('ibm.assist',S.assist?'1':'0');prep();};
 $('#autoChk').onchange=e=>{S.auto=e.target.checked;lsSet('ibm.auto',S.auto?'1':'0');syncOpts();};
 $('#lessonM').onclick=()=>{S.metro=!S.metro;lsSet('ibm.metro',S.metro?'1':'0');syncOpts();};
 const isBarStart=b=>{const sg=song();return b>=sg.pickup&&Math.abs(((b-sg.pickup)/sg.bpb)-Math.round((b-sg.pickup)/sg.bpb))<1e-9;};
