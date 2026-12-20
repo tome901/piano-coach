@@ -615,7 +615,7 @@ class Onset{
 }
 class MicTracker{
   constructor(o){o=o||{};this.gate=o.gate||0.01;this.tune=0;this.expect=o.expect||null;this.on=o.on||(()=>{});this.off=o.off||(()=>{});this.muted=false;this.reset();}
-  reset(){this.cur=null;this.pend=null;this.prev=0;this.hist=[];this.lastCand=null;this.rms=0;this.onset=new Onset();}
+  reset(){this.cur=null;this.pend=null;this.prev=0;this.hist=[];this.lastCand=null;this.rms=0;this.rs=null;this.cool=null;this.onset=new Onset();}
   newNote(m,t,r){return {midi:m,t0:t,peak:r,low:r,quiet:0};}
   tick(frame,sr,t){
     if(this.muted){if(this.cur){const c=this.cur;this.cur=null;c.reason='mute';this.off(c.midi,t,c);}this.pend=null;this.lastCand=null;this.rms=0;this.prev=0;this.hist=[];return;}
@@ -627,23 +627,38 @@ class MicTracker{
     if(rms>this.gate){const p=detectPitch(frame,sr);if(p&&p.conf>0.8){const m=69+12*Math.log2(p.f/440)-this.tune;let r=Math.round(m);
       /* a piano a little out of tune: if the pitch is closer to a note we are waiting for than the rounding says, take that note */
       if(this.expect){let best=null,bd=9;for(const e of this.expect()){const d=Math.abs(m-e);if(d<bd){bd=d;best=e;}}if(best!=null&&bd<0.8&&best!==r&&bd<=Math.abs(m-r)+0.45)r=best;}
-      cand={midi:r,cents:(m-r)*100,f:p.f};}}
+      /* a pitch more than an octave below everything we are waiting for is nearly always a false low reading (a weak fundamental, a thump, hum), not a note played */
+      let ghost=false;if(this.expect){const ex=this.expect();if(ex.length&&r<Math.min(...ex)-12)ghost=true;}
+      if(!ghost)cand={midi:r,cents:(m-r)*100,f:p.f};}}
     this.lastCand=cand;
     const cur=this.cur;
     if(cur){
       cur.peak=Math.max(cur.peak,rms);cur.low=Math.min(cur.low,rms);const age=t-cur.t0;
       if(rms<this.gate*0.7)cur.quiet++;else cur.quiet=0;
-      if(cur.quiet>=2){this.cur=null;this.pend=null;cur.reason='quiet';this.off(cur.midi,t-0.04,cur);return;}
+      if(cur.quiet>=2){this.cur=null;this.pend=null;this.rs=null;this.cool={midi:cur.midi,until:t+0.35};cur.reason='quiet';this.off(cur.midi,t-0.04,cur);return;}
       const old=this.hist.length>=7?this.hist[this.hist.length-7]:0;
-      if(age>0.3&&old>0&&rms<0.22*old&&rms<0.4*cur.peak){this.cur=null;this.pend=null;cur.reason='damper';this.off(cur.midi,t-0.06,cur);return;}
-      if(age>0.12&&(!cand||cand.midi===cur.midi)&&(rms>cur.low*2&&rms>prev*1.25&&rms>0.4*cur.peak&&age>0.15||(rise.re>=2.2||rise.rh>=5.5)&&rms>this.gate*1.2)){
-        cur.reason='next';this.off(cur.midi,t-0.02,cur);this.cur=this.newNote(cur.midi,t-0.02,rms);this.on(cur.midi,t-0.02,this.cur);return;}
+      if(age>0.3&&old>0&&rms<0.22*old&&rms<0.4*cur.peak){this.cur=null;this.pend=null;this.rs=null;this.cool={midi:cur.midi,until:t+0.35};cur.reason='damper';this.off(cur.midi,t-0.06,cur);return;}
+      /* a fresh attack while the pitch still reads as the old note: it may be the same key struck again, or the next note arriving with the old one still ringing.
+         Wait about 40 ms for the pitch to settle; if it moves to another note, this was a new note, not a re-strike of the old one. */
+      if(this.rs){
+        const r=this.rs;r.k++;
+        if(cand&&cand.midi!==cur.midi){r.d++;if(r.d>=2){this.rs=null;}}
+        else if(cand)r.n++;
+        if(this.rs){
+          if(r.k>=6){this.rs=null;if(r.n>=3&&r.d===0){cur.reason='next';this.off(cur.midi,r.t0,cur);this.cur=this.newNote(cur.midi,r.t0,rms);this.on(cur.midi,r.t0,this.cur);}}
+          return;}
+      }
+      if(age>0.2&&(!cand||cand.midi===cur.midi)&&(rms>cur.low*2&&rms>prev*1.25&&rms>0.4*cur.peak&&age>0.15||(rise.re>=2.2||rise.rh>=5.5)&&rms>this.gate*1.2)){
+        this.rs={t0:t-0.02,n:cand?1:0,k:1,d:0};return;}
       if(cand&&cand.midi!==cur.midi){
         if(this.pend&&this.pend.midi===cand.midi)this.pend.n++;else this.pend={midi:cand.midi,n:1,t0:t};
-        if(this.pend.n>=3){const p=this.pend;this.pend=null;cur.reason='next';this.off(cur.midi,p.t0,cur);this.cur=this.newNote(p.midi,p.t0,rms);this.on(p.midi,p.t0,this.cur);}
+        if(this.pend.n>=3){const p=this.pend;this.pend=null;this.rs=null;cur.reason='next';this.off(cur.midi,p.t0,cur);this.cur=this.newNote(p.midi,p.t0,rms);this.on(p.midi,p.t0,this.cur);}
       }else if(cand)this.pend=null;
       return;
     }
+    /* just after a note was let go its last ring can still read as that note: only a fresh attack counts as a new strike */
+    if(this.cool&&(rise.re>=2.2||rise.rh>=5.5))this.cool=null;
+    if(cand&&this.cool&&t<this.cool.until&&cand.midi===this.cool.midi)cand=null;
     if(cand){
       if(this.pend&&this.pend.midi===cand.midi)this.pend.n++;else this.pend={midi:cand.midi,n:1,t0:t};
       if(this.pend.n>=3){const p=this.pend;this.pend=null;this.cur=this.newNote(p.midi,p.t0,rms);this.on(p.midi,p.t0,this.cur);}
@@ -1053,6 +1068,8 @@ function micTick(){
   tracker.gate=poly.gate=sensToGate();
   mic.an.getFloatTimeDomainData(mic.buf);
   const t=now();let rms=0,label='Listening…';
+  /* the thump of a finger on the screen, or of pressing Start, is not a note: stay deaf for a moment after it */
+  if(t<(S.micQuiet||0)){tracker.reset();poly.reset();$('#hearTxt').textContent='Getting ready…';return;}
   if(usePoly()){poly.tick(mic.buf,ac.sampleRate,t);rms=poly.rms;if(poly.muted)label='Paused while it plays';else if(t-poly.lastT<0.7&&poly.last.length)label='Heard '+poly.last.map(c=>nm(c.midi,true)).join(' + ');}
   else{tracker.tick(mic.buf,ac.sampleRate,t);rms=tracker.rms;const c=tracker.lastCand;if(tracker.muted)label='Paused while it plays';else if(c)label='Hearing '+nm(c.midi,true);}
   $('#lvl').style.width=Math.min(100,rms*900)+'%';$('#hearTxt').textContent=label;
@@ -1348,11 +1365,13 @@ document.addEventListener('visibilitychange',updateWake);
 function startRun(){
   ctxAudio();$('#sum').hidden=true;prep();history.length=0;$('#hist').innerHTML='';
   tracker.reset();poly.reset();liveWin=[];liveAdj=0;lastAdj=-99;runSlowed=false;nextBeat=null;lastBeatIdx=null;
+  S.micQuiet=now()+0.6;
   const t=now()+0.05+outLat();eng.start(t);
   if(eng.state==='countin'){const a=ctxAudio(),spb=60/S.bpm,at=a.currentTime+0.05;for(let i=0;i<eng.countIn;i++)click(at+i*spb,i===0);}
   setRunUI(true);updateNext();
   if(nextFlash){flashTempo(nextFlash.text,nextFlash.dir);nextFlash=null;}
 }
+document.addEventListener('pointerdown',()=>{S.micQuiet=Math.max(S.micQuiet||0,now()+0.35);},true);
 function stopRun(){
   demoVoices.forEach(v=>v.release(0));demoVoices=[];tracker.muted=false;poly.muted=false;
   for(const m of Object.keys(eng.active))inputOff(+m,now());
